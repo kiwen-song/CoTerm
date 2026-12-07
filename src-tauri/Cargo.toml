@@ -1,0 +1,16 @@
+[package]
+name = "coterm"
+version = "0.1.0"
+edition = "2021"
+description = "A local terminal for Windows"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+windows-version = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
