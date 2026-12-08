@@ -1,7 +1,8 @@
+import { createInitialActivity } from './activity';
 import type { LayoutNode, PaneState, TabState } from './model';
 
 export function createPane(profileId: string, cwd?: string): PaneState {
-  return { id: crypto.randomUUID(), profileId, cwd };
+  return { id: crypto.randomUUID(), profileId, cwd, activity: createInitialActivity() };
 }
 
 export function createTab(profileId: string, cwd?: string): { tab: TabState; pane: PaneState } {

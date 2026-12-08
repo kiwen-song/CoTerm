@@ -1,4 +1,6 @@
 import type { ITheme } from '@xterm/xterm';
+import type { PaneActivity } from './activity';
+import { collectPaneIds } from './layout';
 
 export type ProfileKind = 'powershell' | 'cmd' | 'gitbash' | 'wsl';
 
@@ -54,6 +56,7 @@ export type PaneState = {
   cwd?: string;
   title?: string;
   exited?: string;
+  activity: PaneActivity;
 };
 
 export type LayoutNode =
@@ -69,6 +72,7 @@ export type LayoutNode =
 
 export type TabState = {
   id: string;
+  name?: string;
   root: LayoutNode;
   activePaneId: string;
   maximizedPaneId?: string;
@@ -388,6 +392,14 @@ export function resolveProfile(profileId: string, desktop?: DesktopInfo): ShellP
 
 export function paneLabel(pane: PaneState, desktop?: DesktopInfo): string {
   return resolveProfile(pane.profileId, desktop).name;
+}
+
+export function tabLabel(tab: TabState, panes: Record<string, PaneState>, desktop?: DesktopInfo): string {
+  if (tab.name) return tab.name;
+  const pane = panes[tab.activePaneId];
+  const label = pane ? paneLabel(pane, desktop) : 'Shell';
+  const paneCount = collectPaneIds(tab.root).length;
+  return paneCount > 1 ? `${label} (${paneCount})` : label;
 }
 
 export function panePath(pane: PaneState, desktop?: DesktopInfo): string {

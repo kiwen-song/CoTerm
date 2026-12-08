@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import type { TerminalActivityEvent } from './activity';
 import { collectPaneIds, computeLayoutGeometry, type SplitHandle } from './layout';
 import type { DesktopInfo, PaneState, TabState, TerminalSettings } from './model';
 import type { TerminalController } from './terminal';
@@ -15,10 +16,12 @@ type Props = {
   onDirectory: (paneId: string, cwd: string) => void;
   onTitle: (paneId: string, title: string) => void;
   onExitState: (paneId: string, exited?: string) => void;
+  onActivity: (paneId: string, event: TerminalActivityEvent) => void;
   onSplit: (tabId: string, paneId: string, direction: 'vertical' | 'horizontal') => void;
   onDuplicate: (tabId: string, paneId: string) => void;
   onToggleMaximize: (tabId: string, paneId: string) => void;
   onClosePane: (tabId: string, paneId: string) => void;
+  onShellExit: (tabId: string, paneId: string) => void;
   onUpdateRatio: (tabId: string, splitId: string, ratio: number) => void;
   onConfirmPaste: (text: string, accept: () => void) => void;
   onZoomDelta: (delta: number) => void;
@@ -37,10 +40,12 @@ export function SplitView({
   onDirectory,
   onTitle,
   onExitState,
+  onActivity,
   onSplit,
   onDuplicate,
   onToggleMaximize,
   onClosePane,
+  onShellExit,
   onUpdateRatio,
   onConfirmPaste,
   onZoomDelta,
@@ -134,10 +139,12 @@ export function SplitView({
               onDirectory={onDirectory}
               onTitle={onTitle}
               onExitState={onExitState}
+              onActivity={onActivity}
               onSplit={(pid, dir) => onSplit(tab.id, pid, dir)}
               onDuplicate={(pid) => onDuplicate(tab.id, pid)}
               onToggleMaximize={(pid) => onToggleMaximize(tab.id, pid)}
               onClosePane={(pid) => onClosePane(tab.id, pid)}
+              onShellExit={(pid) => onShellExit(tab.id, pid)}
               onConfirmPaste={onConfirmPaste}
               onZoomDelta={onZoomDelta}
               registerController={registerController}

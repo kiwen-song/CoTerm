@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod processes;
 mod pty;
 mod shell;
 mod window_fx;
@@ -21,6 +22,10 @@ fn main() {
                 if path.is_absolute() {
                     window = window.data_directory(path);
                 }
+            }
+            #[cfg(debug_assertions)]
+            if let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+                window = window.additional_browser_args(&args);
             }
             let built = window.build()?;
             window_fx::apply_material(&built, WindowMaterial::Acrylic);
@@ -51,7 +56,8 @@ fn main() {
             pty::write_pty,
             pty::resize_pty,
             pty::ack_output,
-            pty::close_pty
+            pty::close_pty,
+            pty::terminal_processes
         ])
         .run(tauri::generate_context!())
         .expect("could not run CoTerm");

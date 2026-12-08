@@ -21,7 +21,7 @@ export function PasteConfirmDialog({ text, closing, onConfirm, onCancel }: Props
     };
   }, []);
 
-  const normalized = text.replace(/\r\n/g, '\n');
+  const normalized = text.replace(/\r\n|\r/g, '\n');
   const lines = normalized.split('\n');
   const preview = lines.slice(0, 12).join('\n') + (lines.length > 12 ? `\n… (+${lines.length - 12} more lines)` : '');
 

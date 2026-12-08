@@ -1,9 +1,12 @@
-use crate::shell;
+use crate::{processes, shell};
 use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread,
 };
 use tauri::{
@@ -93,7 +96,9 @@ impl WriteQueue {
     fn pop(&self) -> Option<Vec<u8>> {
         let mut state = self
             .ready
-            .wait_while(self.state.lock().unwrap(), |s| !s.closed && s.queue.is_empty())
+            .wait_while(self.state.lock().unwrap(), |s| {
+                !s.closed && s.queue.is_empty()
+            })
             .unwrap();
         if state.closed && state.queue.is_empty() {
             return None;
@@ -110,6 +115,9 @@ impl WriteQueue {
 }
 
 struct Session {
+    pid: Option<u32>,
+    job: Option<processes::JobObject>,
+    running: AtomicBool,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     input: WriteQueue,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -120,6 +128,12 @@ impl Session {
     fn stop(&self) {
         self.output.close();
         self.input.close();
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+        if let Some(pid) = self.pid {
+            processes::terminate_tree(pid);
+        }
         let _ = self.killer.lock().unwrap().kill();
     }
 }
@@ -238,7 +252,12 @@ fn start_session(
         .map_err(|e| format!("Could not start shell: {e}"))?;
     drop(pair.slave);
 
+    let pid = child.process_id();
+    let job = pid.and_then(processes::JobObject::assign_process);
     let session = Arc::new(Session {
+        pid,
+        job,
+        running: AtomicBool::new(true),
         master: Mutex::new(Some(pair.master)),
         input: WriteQueue::default(),
         killer: Mutex::new(child.clone_killer()),
@@ -274,6 +293,7 @@ fn start_session(
 
     thread::spawn(move || {
         let status = child.wait();
+        session.running.store(false, Ordering::Release);
         session.input.close();
         // Closing the pseudoconsole releases the output pipe. Its reader is still live.
         let master = session.master.lock().unwrap().take();
@@ -347,4 +367,48 @@ pub fn close_pty(id: String, terminals: State<'_, Terminals>) {
     if let Some(session) = session {
         session.stop();
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalProcesses {
+    id: String,
+    pid: Option<u32>,
+    alive: bool,
+    processes: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn terminal_processes(
+    ids: Vec<String>,
+    terminals: State<'_, Terminals>,
+) -> Result<Vec<TerminalProcesses>, String> {
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = processes::snapshot()?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                let session = terminals.get(&id).ok();
+                let pid = session.as_ref().and_then(|session| session.pid);
+                let alive = session
+                    .as_ref()
+                    .is_some_and(|session| session.running.load(Ordering::Acquire));
+                let names = if alive {
+                    pid.map(|pid| processes::descendant_names(pid, &entries))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                TerminalProcesses {
+                    id,
+                    pid,
+                    alive,
+                    processes: names,
+                }
+            })
+            .collect())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }

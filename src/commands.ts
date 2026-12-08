@@ -13,6 +13,13 @@ export type CommandDef = {
 export type CommandActions = {
   newTab: () => void;
   closeTab: () => void;
+  renameTab: () => void;
+  closeOtherTabs: () => void;
+  closeTabsToRight: () => void;
+  moveTabLeft: () => void;
+  moveTabRight: () => void;
+  canMoveTabLeft: boolean;
+  canMoveTabRight: boolean;
   nextTab: () => void;
   prevTab: () => void;
   splitVertical: () => void;
@@ -32,6 +39,10 @@ export type CommandActions = {
   zoomIn: () => void;
   zoomOut: () => void;
   zoomReset: () => void;
+  showActivity: () => void;
+  viewActivityModal: () => void;
+  toggleSidebar: () => void;
+  markPaneUnread: () => void;
   openSettings: () => void;
   openAbout: () => void;
   closeWindow: () => void;
@@ -66,6 +77,11 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       disabled: !actions.hasMultipleTabs,
       run: actions.nextTab,
     },
+    { id: 'tab.rename', label: 'Rename Tab', category: 'Tab', shortcut: 'Ctrl+Shift+R', run: actions.renameTab },
+    { id: 'tab.moveLeft', label: 'Move Tab Left', category: 'Tab', shortcut: 'Ctrl+Shift+PageUp', disabled: !actions.canMoveTabLeft, run: actions.moveTabLeft },
+    { id: 'tab.moveRight', label: 'Move Tab Right', category: 'Tab', shortcut: 'Ctrl+Shift+PageDown', disabled: !actions.canMoveTabRight, run: actions.moveTabRight },
+    { id: 'tab.closeOthers', label: 'Close Other Tabs', category: 'Tab', disabled: !actions.hasMultipleTabs, run: actions.closeOtherTabs },
+    { id: 'tab.closeRight', label: 'Close Tabs to the Right', category: 'Tab', disabled: !actions.canMoveTabRight, run: actions.closeTabsToRight },
     {
       id: 'tab.prev',
       label: 'Previous Tab',
@@ -163,6 +179,7 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       id: 'edit.selectAll',
       label: 'Select All',
       category: 'Edit',
+      shortcut: 'Ctrl+Shift+A',
       run: actions.selectAll,
     },
     {
@@ -200,6 +217,36 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       category: 'View',
       shortcut: 'Ctrl+0',
       run: actions.zoomReset,
+    },
+    {
+      id: 'view.activity',
+      label: 'Show Activity',
+      category: 'View',
+      shortcut: 'Ctrl+.',
+      keywords: 'activity working blocked failed done attention toggle',
+      run: actions.showActivity,
+    },
+    {
+      id: 'pane.viewActivity',
+      label: 'View Activity…',
+      category: 'Pane',
+      keywords: 'activity working blocked failed done programs status',
+      run: actions.viewActivityModal,
+    },
+    {
+      id: 'view.sidebar',
+      label: 'Toggle Sidebar',
+      category: 'View',
+      shortcut: 'Ctrl+/',
+      keywords: 'collapse expand hide show tabs left',
+      run: actions.toggleSidebar,
+    },
+    {
+      id: 'pane.markUnread',
+      label: 'Mark Pane Unread',
+      category: 'Pane',
+      keywords: 'unread attention badge',
+      run: actions.markPaneUnread,
     },
     {
       id: 'app.settings',

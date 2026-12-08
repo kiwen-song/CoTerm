@@ -13,6 +13,7 @@ import {
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
+import type { TerminalActivityEvent } from './activity';
 import { paneLabel, panePath, type DesktopInfo, type PaneState, type TerminalSettings } from './model';
 import { attachTerminal, type ExitInfo, type SearchMatchState, type TerminalController } from './terminal';
 
@@ -30,10 +31,12 @@ type Props = {
   onDirectory: (paneId: string, cwd: string) => void;
   onTitle: (paneId: string, title: string) => void;
   onExitState: (paneId: string, exited?: string) => void;
+  onActivity: (paneId: string, event: TerminalActivityEvent) => void;
   onSplit: (paneId: string, direction: 'vertical' | 'horizontal') => void;
   onDuplicate: (paneId: string) => void;
   onToggleMaximize: (paneId: string) => void;
   onClosePane: (paneId: string) => void;
+  onShellExit: (paneId: string) => void;
   onConfirmPaste: (text: string, accept: () => void) => void;
   onZoomDelta: (delta: number) => void;
   registerController: (paneId: string, controller: TerminalController | null) => void;
@@ -56,10 +59,12 @@ export function TerminalPane({
   onDirectory,
   onTitle,
   onExitState,
+  onActivity,
   onSplit,
   onDuplicate,
   onToggleMaximize,
   onClosePane,
+  onShellExit,
   onConfirmPaste,
   onZoomDelta,
   registerController,
@@ -84,7 +89,9 @@ export function TerminalPane({
     onDirectory,
     onTitle,
     onExitState,
+    onActivity,
     onClosePane,
+    onShellExit,
     onConfirmPaste,
     onZoomDelta,
   });
@@ -92,7 +99,9 @@ export function TerminalPane({
     onDirectory,
     onTitle,
     onExitState,
+    onActivity,
     onClosePane,
+    onShellExit,
     onConfirmPaste,
     onZoomDelta,
   };
@@ -106,11 +115,14 @@ export function TerminalPane({
       visible,
       onExit(info: ExitInfo) {
         if (info.exitCode === 0 && !info.error) {
-          callbacksRef.current.onClosePane(pane.id);
+          callbacksRef.current.onShellExit(pane.id);
         } else {
           const msg = info.error ?? `Process exited with code ${info.exitCode ?? 'unknown'}.`;
           callbacksRef.current.onExitState(pane.id, msg);
         }
+      },
+      onActivity(event) {
+        callbacksRef.current.onActivity(pane.id, event);
       },
       onDirectory(cwd) {
         callbacksRef.current.onDirectory(pane.id, cwd);
@@ -223,7 +235,10 @@ export function TerminalPane({
     >
       <div className="pane-toolbar">
         <div className="pane-caption">
-          <i className={`status-dot${hasExit ? ' exited' : ''}`} aria-hidden="true" />
+          <i
+            className={`status-dot status-${pane.activity.status}${hasExit ? ' exited' : ''}${pane.activity.unread ? ' unread' : ''}`}
+            aria-hidden="true"
+          />
           <TerminalIcon size={13} />
           <span className="pane-shell">{label}</span>
           {pane.title && pane.title !== label && (
@@ -238,7 +253,7 @@ export function TerminalPane({
         <div className="pane-tools">
           <button
             className="icon-button"
-            title="Split vertically (Ctrl+Shift+E)"
+            title="Split right (Ctrl+Shift+E)"
             aria-label="Split vertically"
             onClick={(e) => {
               e.stopPropagation();
@@ -249,7 +264,7 @@ export function TerminalPane({
           </button>
           <button
             className="icon-button"
-            title="Split horizontally (Ctrl+Shift+O)"
+            title="Split down (Ctrl+Shift+O)"
             aria-label="Split horizontally"
             onClick={(e) => {
               e.stopPropagation();
@@ -371,6 +386,7 @@ export function TerminalPane({
               className="primary-button"
               onClick={() => {
                 onExitState(pane.id, undefined);
+                onActivity(pane.id, { kind: 'reset', at: Date.now() });
                 setAttempt((n) => n + 1);
               }}
             >

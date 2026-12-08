@@ -6,6 +6,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import type { TerminalActivityEvent } from './activity';
 import { getThemePreset, type TerminalSettings } from './model';
 
 export type ExitInfo = { exitCode: number | null; error: string | null };
@@ -84,6 +85,7 @@ export type AttachTerminalOptions = {
   settings: TerminalSettings;
   visible: boolean;
   onExit: (info: ExitInfo) => void;
+  onActivity: (event: TerminalActivityEvent) => void;
   onDirectory: (cwd: string) => void;
   onTitle: (title: string) => void;
   onSearchResults: (results: SearchMatchState) => void;
@@ -183,13 +185,51 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   });
   observer.observe(host);
 
-  // OSC 9;9 (PowerShell) & OSC 7 (POSIX/WSL) directory tracking.
+  // OSC 9;9 (PowerShell) & OSC 7 (POSIX/WSL) directory tracking, OSC 133 prompt lifecycle.
+  let promptState: 'idle' | 'busy' | 'unknown' = 'unknown';
+  let submittedBeforePrompt = false;
+  let pendingExitCode: number | undefined;
   terminal.parser.registerOscHandler(9, (data) => {
     if (!data.startsWith('9;')) return false;
     const next = data.slice(2).replace(/^"|"$/g, '');
     currentCwd = next;
     options.onDirectory(next);
     return true;
+  });
+  terminal.parser.registerOscHandler(133, (data) => {
+    const [kind, rawArg] = data.split(';', 2);
+    if (kind === 'D') {
+      if (rawArg !== undefined && rawArg !== '') {
+        const parsed = Number.parseInt(rawArg, 10);
+        if (!Number.isNaN(parsed)) pendingExitCode = parsed;
+      }
+      return true;
+    }
+    if (kind === 'B') {
+      const code = pendingExitCode;
+      pendingExitCode = undefined;
+      if (promptState === 'unknown' && submittedBeforePrompt) {
+        promptState = 'busy';
+        submittedBeforePrompt = false;
+        options.onActivity({ kind: 'command-start', at: Date.now() });
+      } else {
+        const wasBusy = promptState === 'busy';
+        promptState = 'idle';
+        submittedBeforePrompt = false;
+        options.onActivity({ kind: 'prompt-ready', exitCode: wasBusy ? (code ?? 0) : undefined, at: Date.now() });
+      }
+      return true;
+    }
+    if (kind === 'C') {
+      if (promptState === 'unknown') {
+        submittedBeforePrompt = true;
+      } else if (promptState !== 'busy') {
+        promptState = 'busy';
+        options.onActivity({ kind: 'command-start', at: Date.now() });
+      }
+      return true;
+    }
+    return false;
   });
   terminal.parser.registerOscHandler(7, (data) => {
     try {
@@ -204,6 +244,36 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
     }
   });
   const titleDisp = terminal.onTitleChange((title) => options.onTitle(title));
+  const bellDisp = terminal.onBell(() => options.onActivity({ kind: 'bell', at: Date.now() }));
+  terminal.parser.registerOscHandler(7501, (data) => {
+    const trimmed = data.trim();
+    if (!trimmed) return false;
+    let state: 'idle' | 'working' | 'done' | 'blocked' | 'error' | undefined;
+    let statusKind: string | undefined;
+    let message: string | undefined;
+    for (const part of trimmed.split(/[;:]/)) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const key = part.slice(0, eq).trim().toLowerCase();
+      const val = part.slice(eq + 1).trim();
+      if (key === 'state' && (val === 'idle' || val === 'working' || val === 'done' || val === 'blocked' || val === 'error')) {
+        state = val;
+      } else if (key === 'kind' && val) {
+        statusKind = val;
+      } else if (key === 'msg' && val) {
+        message = val;
+      }
+    }
+    if (!state) return false;
+    options.onActivity({
+      kind: 'program-status',
+      state,
+      statusKind,
+      message,
+      at: Date.now(),
+    });
+    return true;
+  });
 
   const sessionId = options.paneId;
   let disposed = false;
@@ -218,6 +288,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
     if (disposed || ended) return;
     ended = true;
     terminal.options.disableStdin = true;
+    options.onActivity({ kind: 'exit', exitCode: info.exitCode, error: info.error, at: Date.now() });
     options.onExit(info);
   }
 
@@ -300,7 +371,17 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
       .catch(fail);
   }
 
-  terminal.onData((text) => send(encoder.encode(text)));
+  terminal.onData((text) => {
+    if ((text === '\r' || text === '\n' || /[\r\n]/.test(text)) && !text.startsWith('\x1b[200~')) {
+      if (promptState === 'unknown') {
+        submittedBeforePrompt = true;
+      } else if (promptState !== 'busy') {
+        promptState = 'busy';
+        options.onActivity({ kind: 'command-start', at: Date.now() });
+      }
+    }
+    send(encoder.encode(text));
+  });
   terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
   terminal.onResize(resize);
 
@@ -358,10 +439,11 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   host.addEventListener('wheel', onWheel, { passive: false });
 
   // Multiline paste guard (intercepts Ctrl+Shift+V, Ctrl+V if terminal handles paste, right-click native paste).
+  const isMultilinePaste = (text: string) => /[\r\n]/.test(text);
+
   function handlePasteText(text: string) {
     if (!text || ended || disposed) return;
-    const lineCount = text.replace(/\r\n/g, '\n').split('\n').length;
-    if (currentSettings.confirmMultilinePaste && lineCount > 1) {
+    if (currentSettings.confirmMultilinePaste && isMultilinePaste(text)) {
       options.onConfirmPaste(text, () => {
         if (!disposed && !ended) {
           terminal.paste(text);
@@ -376,8 +458,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   const onNativePaste = (e: ClipboardEvent) => {
     const text = e.clipboardData?.getData('text/plain');
     if (text === undefined) return;
-    const lineCount = text.replace(/\r\n/g, '\n').split('\n').length;
-    if (currentSettings.confirmMultilinePaste && lineCount > 1) {
+    if (currentSettings.confirmMultilinePaste && isMultilinePaste(text)) {
       e.preventDefault();
       e.stopPropagation();
       options.onConfirmPaste(text, () => {
@@ -396,7 +477,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
       return false;
     }
     if (event.ctrlKey && !event.shiftKey && !event.altKey) {
-      if (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0' || event.key === ',') {
+      if (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0' || event.key === ',' || event.key === '.' || event.key === '/') {
         return false;
       }
     }
@@ -413,14 +494,50 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
         // Chromium's native paste event preserves bracketed-paste & IME; captured above for multiline guard.
         return false;
       }
-      if (['f', 'p', 't', 'w', 'z', 'd', 'e', 'o'].includes(key)) {
+      if (['a', 'f', 'p', 't', 'w', 'z', 'd', 'e', 'o', 'r', 'pageup', 'pagedown'].includes(key)) {
         return false;
       }
     }
     return true;
   });
 
+  let lastSearchKey = '';
+  const searchDecorations = {
+    matchBackground: 'rgba(255, 255, 255, 0.16)',
+    matchBorder: 'rgba(255, 255, 255, 0.25)',
+    matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
+    activeMatchBackground: '#2f6feb',
+    activeMatchBorder: '#6ea1ff',
+    activeMatchColorOverviewRuler: '#2f6feb',
+  };
+
+  function runSearch(direction: 'next' | 'previous', query: string, opts?: ISearchOptions) {
+    if (!query) {
+      lastSearchKey = '';
+      searchAddon.clearDecorations();
+      options.onSearchResults({ resultIndex: -1, resultCount: 0 });
+      return false;
+    }
+    const optsKey = `${Boolean(opts?.caseSensitive)}:${Boolean(opts?.regex)}:${Boolean(opts?.wholeWord)}`;
+    if (optsKey !== lastSearchKey) {
+      // @xterm/addon-search updates lastSearchOptions before checking didOptionsChange; clear cache so toggles re-highlight.
+      searchAddon.clearDecorations();
+      lastSearchKey = optsKey;
+    }
+    try {
+      const merged = { decorations: searchDecorations, ...opts };
+      return direction === 'next' ? searchAddon.findNext(query, merged) : searchAddon.findPrevious(query, merged);
+    } catch {
+      searchAddon.clearDecorations();
+      options.onSearchResults({ resultIndex: -1, resultCount: 0 });
+      return false;
+    }
+  }
+
   return {
+    closeState(): 'idle' | 'busy' | 'unknown' | 'exited' {
+      return ended || disposed ? 'exited' : promptState;
+    },
     focus() {
       fitView();
       terminal.focus();
@@ -475,42 +592,13 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
       terminal.clear();
     },
     findNext(query: string, opts?: ISearchOptions) {
-      if (!query) {
-        searchAddon.clearDecorations();
-        options.onSearchResults({ resultIndex: -1, resultCount: 0 });
-        return false;
-      }
-      return searchAddon.findNext(query, {
-        decorations: {
-          matchBackground: 'rgba(255, 255, 255, 0.16)',
-          matchBorder: 'rgba(255, 255, 255, 0.25)',
-          matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
-          activeMatchBackground: '#2f6feb',
-          activeMatchBorder: '#6ea1ff',
-          activeMatchColorOverviewRuler: '#2f6feb',
-        },
-        ...opts,
-      });
+      return runSearch('next', query, opts);
     },
     findPrevious(query: string, opts?: ISearchOptions) {
-      if (!query) {
-        searchAddon.clearDecorations();
-        options.onSearchResults({ resultIndex: -1, resultCount: 0 });
-        return false;
-      }
-      return searchAddon.findPrevious(query, {
-        decorations: {
-          matchBackground: 'rgba(255, 255, 255, 0.16)',
-          matchBorder: 'rgba(255, 255, 255, 0.25)',
-          matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
-          activeMatchBackground: '#2f6feb',
-          activeMatchBorder: '#6ea1ff',
-          activeMatchColorOverviewRuler: '#2f6feb',
-        },
-        ...opts,
-      });
+      return runSearch('previous', query, opts);
     },
     clearSearch() {
+      lastSearchKey = '';
       searchAddon.clearDecorations();
       options.onSearchResults({ resultIndex: -1, resultCount: 0 });
     },
@@ -527,6 +615,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
       host.removeEventListener('wheel', onWheel);
       terminal.textarea?.removeEventListener('paste', onNativePaste, true);
       titleDisp.dispose();
+      bellDisp.dispose();
       selectionDisp.dispose();
       searchDisp.dispose();
       linkProviderDisp.dispose();

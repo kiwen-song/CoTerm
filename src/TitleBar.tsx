@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Command, Copy, Menu, Minus, PanelsTopLeft, Plus, Square, Terminal, X } from 'lucide-react';
+import { Command, Copy, Eye, Menu, Minus, PanelsTopLeft, Plus, Square, Terminal, X } from 'lucide-react';
+import { summarizeWorkspaceActivity, tabActivityIndicator } from './activity';
 import { collectPaneIds } from './layout';
-import { paneLabel, panePath, type DesktopInfo, type PaneState, type TabState } from './model';
+import { panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 
 export type MenuPosition = { kind: 'main' | 'new'; left: number; top: number };
 
@@ -14,10 +15,18 @@ type Props = {
   closingTabs: Set<string>;
   desktop?: DesktopInfo;
   menu?: MenuPosition;
+  sidebarOpen: boolean;
+  activityActive: boolean;
+  processesByPane: Record<string, string[]>;
   onMenu: (menu: MenuPosition) => void;
   onCommandPalette: () => void;
+  onToggleActivity: () => void;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  onRename: (id: string) => void;
+  onReorder: (source: string, target: string, side: 'before' | 'after') => void;
+  onTabMenu: (id: string, x: number, y: number) => void;
+  onCloseWindow: () => void;
 };
 
 type Indicator = { x: number; width: number; ready: boolean; animate: boolean };
@@ -29,13 +38,23 @@ export function TitleBar({
   closingTabs,
   desktop,
   menu,
+  sidebarOpen,
+  activityActive,
+  processesByPane,
   onMenu,
   onCommandPalette,
+  onToggleActivity,
   onSelect,
   onClose,
+  onRename,
+  onReorder,
+  onTabMenu,
+  onCloseWindow,
 }: Props) {
   const [maximized, setMaximized] = useState(false);
   const [indicator, setIndicator] = useState<Indicator>({ x: 0, width: 0, ready: false, animate: false });
+  const [draggedId, setDraggedId] = useState<string>();
+  const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' }>();
   const tabStrip = useRef<HTMLDivElement>(null);
   const hasMeasured = useRef(false);
   const desktopWindow = isTauri() ? getCurrentWindow() : undefined;
@@ -104,7 +123,44 @@ export function TitleBar({
     onMenu({ kind, left: bounds.left, top: bounds.bottom + 5 });
   }
 
+  function dragOver(event: DragEvent<HTMLDivElement>, id: string) {
+    if (!draggedId || draggedId === id || closingTabs.has(id)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setDropTarget({ id, side: event.clientX < bounds.left + bounds.width / 2 ? 'before' : 'after' });
+  }
+
   const liveTabs = tabs.filter((tab) => !closingTabs.has(tab.id));
+  const activitySummary = summarizeWorkspaceActivity(tabs, panes, closingTabs, processesByPane);
+
+  if (sidebarOpen) {
+    return (
+      <header className="titlebar titlebar-compact" data-tauri-drag-region>
+        <div className="window-drag-space" data-tauri-drag-region />
+        <div className="window-controls">
+          <button aria-label="Minimize" title="Minimize" onClick={() => void desktopWindow?.minimize()}>
+            <Minus />
+          </button>
+          <button
+            aria-label={maximized ? 'Restore' : 'Maximize'}
+            title={maximized ? 'Restore' : 'Maximize'}
+            onClick={() => void desktopWindow?.toggleMaximize()}
+          >
+            {maximized ? <Copy /> : <Square />}
+          </button>
+          <button
+            className="window-close"
+            aria-label="Close window"
+            title="Close window"
+            onClick={onCloseWindow}
+          >
+            <X />
+          </button>
+        </div>
+      </header>
+    );
+  }
 
   return (
     <header className="titlebar" data-tauri-drag-region>
@@ -124,6 +180,18 @@ export function TitleBar({
       </button>
       <i className="title-divider" />
       <div className="workspace-tools">
+        <button
+          className={`icon-button activity-trigger${activityActive ? ' active' : ''}`}
+          title="Show Activity (Ctrl+.)"
+          aria-label="Show activity"
+          aria-pressed={activityActive}
+          onClick={onToggleActivity}
+        >
+          <Eye />
+          {activitySummary.badgeStatus && (
+            <i className={`activity-corner-dot status-${activitySummary.badgeStatus}`} aria-hidden="true" />
+          )}
+        </button>
         <button
           className="icon-button"
           title="Command palette (Ctrl+Shift+P)"
@@ -146,11 +214,31 @@ export function TitleBar({
         role="tablist"
         aria-label="Terminal tabs"
         onKeyDown={(e) => {
+          if (e.key === 'ContextMenu' || e.key === 'F10' && e.shiftKey) {
+            const button = (e.target as HTMLElement).closest<HTMLButtonElement>('.tab-select');
+            const id = button?.dataset.tabId;
+            if (button && id) {
+              e.preventDefault();
+              const bounds = button.getBoundingClientRect();
+              onTabMenu(id, bounds.left, bounds.bottom + 5);
+            }
+            return;
+          }
           if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || !liveTabs.length) return;
+          if (e.altKey || e.ctrlKey || e.shiftKey) return;
           e.preventDefault();
           const offset = e.key === 'ArrowLeft' ? -1 : 1;
           const idx = liveTabs.findIndex((t) => t.id === active);
           onSelect(liveTabs[((idx < 0 ? 0 : idx) + offset + liveTabs.length) % liveTabs.length].id);
+        }}
+        onDragOver={(e) => {
+          if (!draggedId || !tabStrip.current) return;
+          const bounds = tabStrip.current.getBoundingClientRect();
+          if (e.clientX < bounds.left + 32) tabStrip.current.scrollLeft -= 16;
+          if (e.clientX > bounds.right - 32) tabStrip.current.scrollLeft += 16;
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(undefined);
         }}
       >
         <div
@@ -164,33 +252,66 @@ export function TitleBar({
         {tabs.map((tab) => {
           const paneIds = collectPaneIds(tab.root);
           const activePane = panes[tab.activePaneId] ?? panes[paneIds[0]];
-          const label = activePane ? paneLabel(activePane, desktop) : 'Shell';
+          const label = tabLabel(tab, panes, desktop);
           const path = activePane ? panePath(activePane, desktop) : '';
           const isClosing = closingTabs.has(tab.id);
           const isSelected = tab.id === active && !isClosing;
           const isExited = paneIds.some((pid) => Boolean(panes[pid]?.exited));
-          const displayLabel = paneIds.length > 1 ? `${label} (${paneIds.length})` : label;
+          const tabStatus = tabActivityIndicator(tab, panes, processesByPane);
+          const displayLabel = label;
+          const dropSide = dropTarget?.id === tab.id ? dropTarget.side : undefined;
 
           return (
-            <div className={`tab${isSelected ? ' selected' : ''}${isClosing ? ' closing' : ''}`} key={tab.id}>
+            <div className={`tab${isSelected ? ' selected' : ''}${isClosing ? ' closing' : ''}${draggedId === tab.id ? ' dragging-tab' : ''}${dropSide ? ` drop-${dropSide}` : ''}`}
+              key={tab.id} draggable={!isClosing}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (!isClosing) onTabMenu(tab.id, e.clientX, e.clientY);
+              }}
+              onDragStart={(e) => {
+                if (isClosing) { e.preventDefault(); return; }
+                e.dataTransfer.setData('application/x-coterm-tab', tab.id);
+                e.dataTransfer.effectAllowed = 'move';
+                setDraggedId(tab.id);
+              }}
+              onDragOver={(e) => dragOver(e, tab.id)}
+              onDrop={(e) => {
+                e.preventDefault();
+                const source = e.dataTransfer.getData('application/x-coterm-tab');
+                if (source && dropTarget?.id === tab.id) onReorder(source, tab.id, dropTarget.side);
+                setDraggedId(undefined);
+                setDropTarget(undefined);
+              }}
+              onDragEnd={() => { setDraggedId(undefined); setDropTarget(undefined); }}>
               <button
                 className="tab-select"
                 role="tab"
                 id={`tab-${tab.id}`}
+                data-tab-id={tab.id}
                 aria-controls={`pane-${tab.id}`}
                 aria-selected={isSelected}
                 tabIndex={isSelected ? 0 : -1}
                 title={`${displayLabel} ${path}`}
                 onClick={() => onSelect(tab.id)}
+                onDoubleClick={() => onRename(tab.id)}
               >
-                <span className="shell-glyph">
+                <span className="icon-badge">
                   <Terminal size={12} />
+                  {(tabStatus.status === 'blocked' ||
+                    tabStatus.status === 'failed' ||
+                    tabStatus.status === 'working' ||
+                    tabStatus.unread ||
+                    isExited) && (
+                    <i
+                      className={`status-dot status-${tabStatus.status}${isExited ? ' exited' : ''}${tabStatus.unread ? ' unread' : ''}`}
+                      aria-hidden="true"
+                    />
+                  )}
                 </span>
                 <span className="tab-text">
                   <span className="tab-name">{displayLabel}</span>
-                  <span className="tab-path">{path}</span>
+                  {!tab.name && path && <span className="tab-path">{path}</span>}
                 </span>
-                <i className={`status-dot${isExited ? ' exited' : ''}`} aria-hidden="true" />
               </button>
               <button
                 className="tab-close icon-button"
@@ -231,7 +352,7 @@ export function TitleBar({
           className="window-close"
           aria-label="Close window"
           title="Close window"
-          onClick={() => void desktopWindow?.close()}
+          onClick={onCloseWindow}
         >
           <X />
         </button>
