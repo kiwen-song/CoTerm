@@ -9,31 +9,51 @@ import { CommandPalette } from './CommandPalette';
 import { buildCommands } from './commands';
 import { Dialogs, type DialogKind } from './Dialogs';
 import {
+  balanceLayoutNode,
   collectPaneIds,
+  collectTabPaneIds,
   createPane,
   createTab,
   findDirectionalPane,
   splitLayoutNode,
+  swapLayoutPanes,
   updateSplitRatio,
   type FocusDirection,
+  type SplitDirection,
 } from './layout';
 import {
   applyAppearanceAttrs,
   availableProfiles,
+  paneLabel,
   readConfig,
   saveConfig,
   tabLabel,
   type Appearance,
   type DesktopInfo,
+  type FloatingPaneState,
   type TerminalSettings,
 } from './model';
+import { MovePaneModal, RenamePaneDialog } from './PaneDialogs';
 import { PasteConfirmDialog } from './PasteConfirmDialog';
 import { SplitView } from './SplitView';
 import type { TerminalController } from './terminal';
 import { TitleBar, type MenuPosition } from './TitleBar';
 import { TabContextMenu } from './TabContextMenu';
 import { CloseTasksDialog, RenameTabDialog, type ClosingTask } from './TabDialogs';
-import { paneIdsForClose, removePane, removeTabs, reorderTabs, type CloseIntent, type WorkspaceState } from './workspace';
+import {
+  addFloatingPane,
+  minimizeAllFloatingPanes,
+  movePaneToTab,
+  paneIdsForClose,
+  removePane,
+  removePanes,
+  removeTabs,
+  reorderTabs,
+  toggleFloatPane,
+  updateFloatingPane,
+  type CloseIntent,
+  type WorkspaceState,
+} from './workspace';
 
 type MenuState = { position: MenuPosition; closing: boolean };
 type DialogState = { kind: DialogKind; closing: boolean };
@@ -66,6 +86,8 @@ export default function App() {
   const [windowFocused, setWindowFocused] = useState(true);
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number }>();
   const [renameTabId, setRenameTabId] = useState<string>();
+  const [renamePaneId, setRenamePaneId] = useState<string>();
+  const [movePaneTarget, setMovePaneTarget] = useState<{ tabId: string; paneId: string; closing: boolean }>();
   const [closePrompt, setClosePrompt] = useState<{ intent: CloseIntent; tasks: ClosingTask[] }>();
   const [closeChecking, setCloseChecking] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -83,6 +105,7 @@ export default function App() {
   const dialogTimer = useRef<number | undefined>(undefined);
   const paletteTimer = useRef<number | undefined>(undefined);
   const activityTimer = useRef<number | undefined>(undefined);
+  const movePaneTimer = useRef<number | undefined>(undefined);
   const pasteTimer = useRef<number | undefined>(undefined);
   const tabTimers = useRef<Map<string, number>>(new Map());
   const findSeq = useRef(0);
@@ -90,8 +113,10 @@ export default function App() {
   const { tabs, active, panes } = workspace;
   const liveTabs = tabs.filter((tab) => !closingTabs.has(tab.id));
   const activeTab = liveTabs.find((t) => t.id === active) ?? liveTabs[0];
-  const activePaneIds = activeTab ? collectPaneIds(activeTab.root) : [];
+  const activeTiledPaneIds = activeTab ? collectPaneIds(activeTab.root) : [];
+  const activePaneIds = activeTab ? collectTabPaneIds(activeTab) : [];
   const activePaneId = activeTab?.activePaneId ?? activePaneIds[0];
+  const activeFloatingPane = activeTab?.floatingPanes?.find((f) => f.paneId === activePaneId);
   const visibleActivePaneId =
     windowFocused && activeTab && !closingTabs.has(activeTab.id)
       ? activeTab.maximizedPaneId && panes[activeTab.maximizedPaneId]
@@ -165,8 +190,9 @@ export default function App() {
 
   useEffect(() => {
     if (renameTabId && !tabs.some((tab) => tab.id === renameTabId)) setRenameTabId(undefined);
+    if (renamePaneId && !panes[renamePaneId]) setRenamePaneId(undefined);
     if (tabMenu && !liveTabs.some((tab) => tab.id === tabMenu.tabId)) setTabMenu(undefined);
-  }, [tabs, closingTabs, renameTabId, tabMenu]);
+  }, [tabs, panes, closingTabs, renameTabId, renamePaneId, tabMenu]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -224,6 +250,7 @@ export default function App() {
       window.clearTimeout(dialogTimer.current);
       window.clearTimeout(paletteTimer.current);
       window.clearTimeout(activityTimer.current);
+      window.clearTimeout(movePaneTimer.current);
       window.clearTimeout(pasteTimer.current);
       timers.forEach((id) => window.clearTimeout(id));
       timers.clear();
@@ -329,6 +356,19 @@ export default function App() {
     });
   }, [config.appearance]);
 
+  const dismissMovePaneModal = useCallback(() => {
+    setMovePaneTarget((prev) => {
+      if (!prev || prev.closing) return prev;
+      if (reducedMotion(config.appearance)) return undefined;
+      window.clearTimeout(movePaneTimer.current);
+      movePaneTimer.current = window.setTimeout(() => {
+        movePaneTimer.current = undefined;
+        setMovePaneTarget(undefined);
+      }, 135);
+      return { ...prev, closing: true };
+    });
+  }, [config.appearance]);
+
   const dismissPastePrompt = useCallback(
     (confirm: boolean) => {
       setPastePrompt((prev) => {
@@ -390,8 +430,12 @@ export default function App() {
       return;
     }
     const current = workspaceRef.current;
-    const remove = (state: WorkspaceState) => intent.kind === 'tabs'
-      ? removeTabs(state, intent.ids) : removePane(state, intent.tabId, intent.paneId);
+    const remove = (state: WorkspaceState) =>
+      intent.kind === 'tabs'
+        ? removeTabs(state, intent.ids)
+        : intent.kind === 'panes'
+          ? removePanes(state, intent.tabId, intent.paneIds)
+          : removePane(state, intent.tabId, intent.paneId);
     const surviving = { ...current, tabs: current.tabs.filter((tab) => !closingTabsRef.current.has(tab.id)) };
     const next = remove(surviving);
     if (next === surviving) return;
@@ -427,6 +471,8 @@ export default function App() {
     setCloseChecking(true);
     clearMenuImmediate();
     setRenameTabId(undefined);
+    setRenamePaneId(undefined);
+    setMovePaneTarget(undefined);
     setDialog(undefined);
     setPalette(undefined);
     setActivityModal(undefined);
@@ -434,6 +480,7 @@ export default function App() {
     window.clearTimeout(dialogTimer.current);
     window.clearTimeout(paletteTimer.current);
     window.clearTimeout(activityTimer.current);
+    window.clearTimeout(movePaneTimer.current);
     window.clearTimeout(pasteTimer.current);
     const current = workspaceRef.current;
     const ids = paneIdsForClose(current, intent).filter((id) => {
@@ -535,12 +582,25 @@ export default function App() {
     });
   }, []);
 
-  const splitPane = useCallback((tabId: string, targetPaneId: string, direction: 'vertical' | 'horizontal') => {
+  const splitPane = useCallback((tabId: string, targetPaneId: string, direction: SplitDirection) => {
     setWorkspace((prev) => {
       const tab = prev.tabs.find((t) => t.id === tabId);
       const source = prev.panes[targetPaneId];
       if (!tab || !source) return prev;
       const newPane = createPane(source.profileId, source.cwd);
+      const isFloatingTarget = Boolean(tab.floatingPanes?.some((f) => f.paneId === targetPaneId));
+      if (isFloatingTarget) {
+        const tiledAnchor = collectPaneIds(tab.root)[0];
+        if (!tiledAnchor) return prev;
+        const nextRoot = splitLayoutNode(tab.root, tiledAnchor, direction, newPane.id);
+        return {
+          ...prev,
+          panes: { ...prev.panes, [newPane.id]: newPane },
+          tabs: prev.tabs.map((t) =>
+            t.id === tabId ? { ...t, root: nextRoot, activePaneId: newPane.id, maximizedPaneId: undefined } : t,
+          ),
+        };
+      }
       const nextRoot = splitLayoutNode(tab.root, targetPaneId, direction, newPane.id);
       return {
         ...prev,
@@ -556,9 +616,48 @@ export default function App() {
 
   const duplicatePane = useCallback(
     (tabId: string, targetPaneId: string) => {
-      splitPane(tabId, targetPaneId, 'vertical');
+      splitPane(tabId, targetPaneId, 'right');
     },
     [splitPane],
+  );
+
+  const balanceSplits = useCallback((tabId: string) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) => (t.id === tabId ? { ...t, root: balanceLayoutNode(t.root) } : t)),
+    }));
+  }, []);
+
+  const toggleFloat = useCallback((tabId: string, paneId: string) => {
+    setWorkspace((prev) => toggleFloatPane(prev, tabId, paneId));
+  }, []);
+
+  const newFloatingPaneInTab = useCallback(
+    (tabId: string, sourcePaneId?: string) => {
+      setWorkspace((prev) => {
+        const source = sourcePaneId ? prev.panes[sourcePaneId] : undefined;
+        return addFloatingPane(prev, tabId, source?.profileId ?? config.defaultProfileId, source?.cwd);
+      });
+    },
+    [config.defaultProfileId],
+  );
+
+  const updateFloat = useCallback((tabId: string, paneId: string, patch: Partial<FloatingPaneState>) => {
+    setWorkspace((prev) => updateFloatingPane(prev, tabId, paneId, patch));
+  }, []);
+
+  const minimizeAllFloating = useCallback((tabId: string) => {
+    setWorkspace((prev) => minimizeAllFloatingPanes(prev, tabId));
+  }, []);
+
+  const openMovePaneModal = useCallback(
+    (tabId: string, paneId: string) => {
+      clearMenuImmediate();
+      window.clearTimeout(movePaneTimer.current);
+      movePaneTimer.current = undefined;
+      setMovePaneTarget({ tabId, paneId, closing: false });
+    },
+    [clearMenuImmediate],
   );
 
   const toggleMaximizePane = useCallback((tabId: string, paneId: string) => {
@@ -579,6 +678,16 @@ export default function App() {
   const closePane = useCallback(
     (tabId: string, paneId: string) => {
       void requestClose({ kind: 'pane', tabId, paneId });
+    },
+    [requestClose],
+  );
+
+  const closeOtherPanes = useCallback(
+    (tabId: string, keepPaneId: string) => {
+      const tab = workspaceRef.current.tabs.find((t) => t.id === tabId);
+      if (!tab) return;
+      const paneIds = collectTabPaneIds(tab).filter((id) => id !== keepPaneId);
+      if (paneIds.length) void requestClose({ kind: 'panes', tabId, paneIds });
     },
     [requestClose],
   );
@@ -714,10 +823,23 @@ export default function App() {
   const movePaneFocus = useCallback(
     (direction: FocusDirection) => {
       if (!activeTab || !activePaneId || activeTab.maximizedPaneId) return;
-      const target = findDirectionalPane(activePaneId, activePaneIds, direction);
+      const target = findDirectionalPane(activePaneId, activeTiledPaneIds, direction);
       if (target) focusPane(activeTab.id, target);
     },
-    [activeTab, activePaneId, activePaneIds, focusPane],
+    [activeTab, activePaneId, activeTiledPaneIds, focusPane],
+  );
+
+  const movePaneDirection = useCallback(
+    (direction: FocusDirection) => {
+      if (!activeTab || !activePaneId || activeTab.maximizedPaneId) return;
+      const target = findDirectionalPane(activePaneId, activeTiledPaneIds, direction);
+      if (!target) return;
+      setWorkspace((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) => (t.id === activeTab.id ? { ...t, root: swapLayoutPanes(t.root, activePaneId, target) } : t)),
+      }));
+    },
+    [activeTab, activePaneId, activeTiledPaneIds],
   );
 
   const commands = useMemo(
@@ -742,15 +864,29 @@ export default function App() {
           const idx = liveTabs.findIndex((t) => t.id === activeTab.id);
           selectTab(liveTabs[(idx - 1 + liveTabs.length) % liveTabs.length].id);
         },
-        splitVertical: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'vertical'),
-        splitHorizontal: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'horizontal'),
+        splitVertical: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'right'),
+        splitHorizontal: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'bottom'),
+        splitLeft: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'left'),
+        splitTop: () => activeTab && activePaneId && splitPane(activeTab.id, activePaneId, 'top'),
         duplicatePane: () => activeTab && activePaneId && duplicatePane(activeTab.id, activePaneId),
         toggleMaximizePane: () => activeTab && activePaneId && toggleMaximizePane(activeTab.id, activePaneId),
+        balanceSplits: () => activeTab && balanceSplits(activeTab.id),
+        toggleFloatPane: () => activeTab && activePaneId && toggleFloat(activeTab.id, activePaneId),
+        newFloatingPane: () => activeTab && newFloatingPaneInTab(activeTab.id, activePaneId),
+        minimizeFloatingPane: () => activeTab && activeFloatingPane && updateFloat(activeTab.id, activeFloatingPane.paneId, { minimized: true }),
+        minimizeAllFloatingPanes: () => activeTab && minimizeAllFloating(activeTab.id),
+        movePaneToTab: () => activeTab && activePaneId && openMovePaneModal(activeTab.id, activePaneId),
+        renamePane: () => activePaneId && setRenamePaneId(activePaneId),
         closePane: () => activeTab && activePaneId && closePane(activeTab.id, activePaneId),
+        closeOtherPanes: () => activeTab && activePaneId && closeOtherPanes(activeTab.id, activePaneId),
         focusLeft: () => movePaneFocus('left'),
         focusRight: () => movePaneFocus('right'),
         focusUp: () => movePaneFocus('up'),
         focusDown: () => movePaneFocus('down'),
+        movePaneLeft: () => movePaneDirection('left'),
+        movePaneRight: () => movePaneDirection('right'),
+        movePaneUp: () => movePaneDirection('up'),
+        movePaneDown: () => movePaneDirection('down'),
         copy: () => activePaneId && controllers.current.get(activePaneId)?.copySelection(),
         paste: () => activePaneId && void controllers.current.get(activePaneId)?.pasteFromClipboard(),
         selectAll: () => activePaneId && controllers.current.get(activePaneId)?.selectAll(),
@@ -772,14 +908,20 @@ export default function App() {
         closeWindow,
         canSplitOrClosePane: Boolean(activeTab && activePaneId),
         isMaximizedPane: Boolean(activeTab?.maximizedPaneId),
+        isFloatingPane: Boolean(activeFloatingPane),
+        canFloatPane: Boolean(activeFloatingPane) || activeTiledPaneIds.length > 1,
+        hasFloatingPanes: Boolean(activeTab?.floatingPanes?.some((f) => !f.minimized)),
         hasMultiplePanes: activePaneIds.length > 1,
+        hasMultipleTiledPanes: activeTiledPaneIds.length > 1,
         hasMultipleTabs: liveTabs.length > 1,
       }),
     [
       config.defaultProfileId,
       activeTab,
       activePaneId,
+      activeFloatingPane,
       activePaneIds.length,
+      activeTiledPaneIds.length,
       liveTabs,
       openTab,
       closeTab,
@@ -790,8 +932,16 @@ export default function App() {
       splitPane,
       duplicatePane,
       toggleMaximizePane,
+      balanceSplits,
+      toggleFloat,
+      newFloatingPaneInTab,
+      updateFloat,
+      minimizeAllFloating,
+      openMovePaneModal,
       closePane,
+      closeOtherPanes,
       movePaneFocus,
+      movePaneDirection,
       zoomDelta,
       showActivity,
       openActivityModal,
@@ -806,19 +956,34 @@ export default function App() {
 
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
-      if (e.isComposing || (e.altKey && e.ctrlKey)) return;
+      if (e.isComposing) return;
       if (
         renameTabId ||
+        renamePaneId ||
         closePrompt ||
         closeChecking ||
         (dialog && !dialog.closing) ||
         (palette && !palette.closing) ||
         (activityModal && !activityModal.closing) ||
+        (movePaneTarget && !movePaneTarget.closing) ||
         (pastePrompt && !pastePrompt.closing)
       ) {
         return;
       }
       const key = e.key.toLowerCase();
+      if (e.altKey && e.ctrlKey) {
+        if (!e.shiftKey && e.key === 'Enter') byId.get('pane.float')?.run();
+        else if (!e.shiftKey && key === 'm') byId.get('pane.minimizeFloating')?.run();
+        else if (e.shiftKey && e.key === 'Enter') byId.get('pane.minimizeAllFloating')?.run();
+        else if (e.shiftKey && e.key === 'ArrowLeft') byId.get('pane.moveLeft')?.run();
+        else if (e.shiftKey && e.key === 'ArrowRight') byId.get('pane.moveRight')?.run();
+        else if (e.shiftKey && e.key === 'ArrowUp') byId.get('pane.moveUp')?.run();
+        else if (e.shiftKey && e.key === 'ArrowDown') byId.get('pane.moveDown')?.run();
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.ctrlKey && e.shiftKey && !e.altKey) {
         if (key === 't') byId.get('tab.new')?.run();
         else if (key === 'w') byId.get('tab.close')?.run();
@@ -860,23 +1025,26 @@ export default function App() {
     }
     window.addEventListener('keydown', shortcut, true);
     return () => window.removeEventListener('keydown', shortcut, true);
-  }, [dialog, palette, activityModal, pastePrompt, renameTabId, closePrompt, closeChecking, byId, openPalette]);
+  }, [dialog, palette, activityModal, movePaneTarget, pastePrompt, renameTabId, renamePaneId, closePrompt, closeChecking, byId, openPalette]);
 
   const activeMenuPosition = menu && !menu.closing ? menu.position : undefined;
   const anyModalOpen = Boolean(
     tabMenu ||
       renameTabId ||
+      renamePaneId ||
       closePrompt ||
       closeChecking ||
       activeMenuPosition ||
       (dialog && !dialog.closing) ||
       (palette && !palette.closing) ||
       (activityModal && !activityModal.closing) ||
+      (movePaneTarget && !movePaneTarget.closing) ||
       (pastePrompt && !pastePrompt.closing),
   );
   const profiles = availableProfiles(desktop);
   const menuTabIndex = liveTabs.findIndex((tab) => tab.id === tabMenu?.tabId);
   const renamedTab = tabs.find((tab) => tab.id === renameTabId);
+  const renamedPane = renamePaneId ? panes[renamePaneId] : undefined;
   const activityButtonActive =
     (sidebarOpen && sidebarMode === 'activity') || Boolean(activityModal && !activityModal.closing);
 
@@ -935,37 +1103,35 @@ export default function App() {
           }}
           onCloseWindow={closeWindow}
         />
-        <div className="terminal-deck">
-          {tabs.map((tab) => {
-            const isVisible = tab.id === active && !closingTabs.has(tab.id);
-            return (
-              <SplitView
-                key={tab.id}
-                tab={tab}
-                panes={panes}
-                desktop={desktop}
-                settings={config.terminal}
-                visible={isVisible}
-                tabFocused={isVisible && !anyModalOpen}
-                onFocusPane={focusPane}
-                onDirectory={onDirectory}
-                onTitle={onTitle}
-                onExitState={onExitState}
-                onActivity={onActivity}
-                onSplit={splitPane}
-                onDuplicate={duplicatePane}
-                onToggleMaximize={toggleMaximizePane}
-                onClosePane={closePane}
-                onShellExit={onShellExit}
-                onUpdateRatio={updateRatio}
-                onConfirmPaste={openConfirmPaste}
-                onZoomDelta={zoomDelta}
-                registerController={registerController}
-                findTrigger={findTrigger}
-              />
-            );
-          })}
-        </div>
+        <SplitView
+          tabs={tabs}
+          activeTabId={active}
+          closingTabs={closingTabs}
+          panes={panes}
+          desktop={desktop}
+          settings={config.terminal}
+          anyModalOpen={anyModalOpen}
+          onFocusPane={focusPane}
+          onDirectory={onDirectory}
+          onTitle={onTitle}
+          onExitState={onExitState}
+          onActivity={onActivity}
+          onSplit={splitPane}
+          onDuplicate={duplicatePane}
+          onToggleMaximize={toggleMaximizePane}
+          onToggleFloat={toggleFloat}
+          onUpdateFloat={updateFloat}
+          onRenamePane={(pid) => setRenamePaneId(pid)}
+          onMovePaneToTab={openMovePaneModal}
+          onBalanceSplits={balanceSplits}
+          onClosePane={closePane}
+          onShellExit={onShellExit}
+          onUpdateRatio={updateRatio}
+          onConfirmPaste={openConfirmPaste}
+          onZoomDelta={zoomDelta}
+          registerController={registerController}
+          findTrigger={findTrigger}
+        />
       </div>
       {tabMenu && menuTabIndex >= 0 && (
         <TabContextMenu
@@ -990,9 +1156,38 @@ export default function App() {
             setRenameTabId(undefined);
           }} />
       )}
+      {renamedPane && (
+        <RenamePaneDialog
+          key={renamedPane.id}
+          name={renamedPane.customTitle ?? paneLabel(renamedPane, desktop)}
+          onCancel={() => setRenamePaneId(undefined)}
+          onSave={(name) => {
+            setWorkspace((prev) => {
+              const p = prev.panes[renamedPane.id];
+              if (!p) return prev;
+              return { ...prev, panes: { ...prev.panes, [renamedPane.id]: { ...p, customTitle: name || undefined } } };
+            });
+            setRenamePaneId(undefined);
+          }}
+        />
+      )}
+      {movePaneTarget && (
+        <MovePaneModal
+          tabs={tabs}
+          panes={panes}
+          sourceTabId={movePaneTarget.tabId}
+          closingTabs={closingTabs}
+          desktop={desktop}
+          closing={movePaneTarget.closing}
+          onSelectTab={(targetTabId) => {
+            setWorkspace((prev) => movePaneToTab(prev, movePaneTarget.tabId, movePaneTarget.paneId, targetTabId));
+          }}
+          onClose={dismissMovePaneModal}
+        />
+      )}
       {closePrompt && (
         <CloseTasksDialog tasks={closePrompt.tasks}
-          subject={closePrompt.intent.kind === 'window' ? 'window' : closePrompt.intent.kind === 'pane' ? 'pane' : closePrompt.intent.ids.length === 1 ? 'tab' : `${closePrompt.intent.ids.length} tabs`}
+          subject={closePrompt.intent.kind === 'window' ? 'window' : closePrompt.intent.kind === 'pane' ? 'pane' : closePrompt.intent.kind === 'panes' ? `${closePrompt.intent.paneIds.length} panes` : closePrompt.intent.ids.length === 1 ? 'tab' : `${closePrompt.intent.ids.length} tabs`}
           onCancel={() => { closeRequest.current = false; setClosePrompt(undefined); }}
           onConfirm={() => {
             const intent = closePrompt.intent;

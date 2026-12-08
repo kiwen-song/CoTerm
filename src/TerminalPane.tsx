@@ -3,17 +3,19 @@ import {
   ArrowDown,
   ArrowUp,
   CaseSensitive,
-  Copy,
   Maximize2,
   Minimize2,
+  Minus,
   PanelLeft,
   PanelTop,
+  PictureInPicture2,
   Regex,
   Search,
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
 import type { TerminalActivityEvent } from './activity';
+import type { SplitDirection } from './layout';
 import { paneLabel, panePath, type DesktopInfo, type PaneState, type TerminalSettings } from './model';
 import { attachTerminal, type ExitInfo, type SearchMatchState, type TerminalController } from './terminal';
 
@@ -26,15 +28,25 @@ type Props = {
   isActivePane: boolean;
   canClosePane: boolean;
   isMaximized: boolean;
+  isFloating?: boolean;
+  canFloat?: boolean;
+  canMoveToTab?: boolean;
   showPaneCount: boolean;
   onFocusPane: (paneId: string) => void;
   onDirectory: (paneId: string, cwd: string) => void;
   onTitle: (paneId: string, title: string) => void;
   onExitState: (paneId: string, exited?: string) => void;
   onActivity: (paneId: string, event: TerminalActivityEvent) => void;
-  onSplit: (paneId: string, direction: 'vertical' | 'horizontal') => void;
+  onSplit: (paneId: string, direction: SplitDirection) => void;
   onDuplicate: (paneId: string) => void;
   onToggleMaximize: (paneId: string) => void;
+  onToggleFloat: (paneId: string) => void;
+  onMinimizeFloat?: (paneId: string) => void;
+  onRenamePane: (paneId: string) => void;
+  onMovePaneToTab: (paneId: string) => void;
+  onBalanceSplits: () => void;
+  onDragFloatStart?: (paneId: string, e: React.PointerEvent<HTMLDivElement>) => void;
+  onResizeFloatStart?: (paneId: string, e: React.PointerEvent<HTMLDivElement>) => void;
   onClosePane: (paneId: string) => void;
   onShellExit: (paneId: string) => void;
   onConfirmPaste: (text: string, accept: () => void) => void;
@@ -54,6 +66,9 @@ export function TerminalPane({
   isActivePane,
   canClosePane,
   isMaximized,
+  isFloating = false,
+  canFloat = false,
+  canMoveToTab = false,
   showPaneCount,
   onFocusPane,
   onDirectory,
@@ -63,6 +78,13 @@ export function TerminalPane({
   onSplit,
   onDuplicate,
   onToggleMaximize,
+  onToggleFloat,
+  onMinimizeFloat,
+  onRenamePane,
+  onMovePaneToTab,
+  onBalanceSplits,
+  onDragFloatStart,
+  onResizeFloatStart,
   onClosePane,
   onShellExit,
   onConfirmPaste,
@@ -224,16 +246,20 @@ export function TerminalPane({
   const label = paneLabel(pane, desktop);
   const path = panePath(pane, desktop);
   const hasExit = Boolean(pane.exited);
-  const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 210) : 0;
-  const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - 290) : 0;
+  const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 220) : 0;
+  const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - 380) : 0;
 
   return (
     <div
-      className={`terminal-pane-cell${isActivePane ? ' pane-focused' : ''}`}
+      className={`terminal-pane-cell${isActivePane ? ' pane-focused' : ''}${isFloating ? ' pane-floating' : ''}`}
       data-pane-id={pane.id}
       onPointerDown={() => onFocusPane(pane.id)}
     >
-      <div className="pane-toolbar">
+      <div
+        className="pane-toolbar"
+        onPointerDown={isFloating && onDragFloatStart ? (e) => onDragFloatStart(pane.id, e) : undefined}
+        onDoubleClick={() => onRenamePane(pane.id)}
+      >
         <div className="pane-caption">
           <i
             className={`status-dot status-${pane.activity.status}${hasExit ? ' exited' : ''}${pane.activity.unread ? ' unread' : ''}`}
@@ -257,7 +283,7 @@ export function TerminalPane({
             aria-label="Split vertically"
             onClick={(e) => {
               e.stopPropagation();
-              onSplit(pane.id, 'vertical');
+              onSplit(pane.id, 'right');
             }}
           >
             <PanelLeft />
@@ -268,34 +294,49 @@ export function TerminalPane({
             aria-label="Split horizontally"
             onClick={(e) => {
               e.stopPropagation();
-              onSplit(pane.id, 'horizontal');
+              onSplit(pane.id, 'bottom');
             }}
           >
             <PanelTop />
           </button>
           <button
-            className="icon-button"
-            title="Duplicate pane (Ctrl+Shift+D)"
-            aria-label="Duplicate pane"
+            className={`icon-button${isFloating ? ' active' : ''}`}
+            title={isFloating ? 'Dock pane (Ctrl+Alt+Enter)' : 'Float pane (Ctrl+Alt+Enter)'}
+            aria-label={isFloating ? 'Dock pane' : 'Float pane'}
+            disabled={!canFloat && !isFloating}
             onClick={(e) => {
               e.stopPropagation();
-              onDuplicate(pane.id);
+              onToggleFloat(pane.id);
             }}
           >
-            <Copy />
+            <PictureInPicture2 />
           </button>
-          <button
-            className="icon-button"
-            title={isMaximized ? 'Restore pane (Ctrl+Shift+Z)' : 'Maximize pane (Ctrl+Shift+Z)'}
-            aria-label={isMaximized ? 'Restore pane' : 'Maximize pane'}
-            disabled={!showPaneCount && !isMaximized}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleMaximize(pane.id);
-            }}
-          >
-            {isMaximized ? <Minimize2 /> : <Maximize2 />}
-          </button>
+          {isFloating && onMinimizeFloat ? (
+            <button
+              className="icon-button"
+              title="Minimize floating window (Ctrl+Alt+M)"
+              aria-label="Minimize floating window"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMinimizeFloat(pane.id);
+              }}
+            >
+              <Minus />
+            </button>
+          ) : (
+            <button
+              className="icon-button"
+              title={isMaximized ? 'Restore pane (Ctrl+Shift+Z)' : 'Maximize pane (Ctrl+Shift+Z)'}
+              aria-label={isMaximized ? 'Restore pane' : 'Maximize pane'}
+              disabled={!showPaneCount && !isMaximized}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleMaximize(pane.id);
+              }}
+            >
+              {isMaximized ? <Minimize2 /> : <Maximize2 />}
+            </button>
+          )}
           <button
             className="icon-button"
             title="Close pane"
@@ -464,10 +505,10 @@ export function TerminalPane({
             className="menu-row"
             onClick={() => {
               setContextMenu(null);
-              onSplit(pane.id, 'vertical');
+              onSplit(pane.id, 'right');
             }}
           >
-            <span>Split Vertically</span>
+            <span>Split Right</span>
             <kbd>Ctrl+Shift+E</kbd>
           </button>
           <button
@@ -475,11 +516,31 @@ export function TerminalPane({
             className="menu-row"
             onClick={() => {
               setContextMenu(null);
-              onSplit(pane.id, 'horizontal');
+              onSplit(pane.id, 'bottom');
             }}
           >
-            <span>Split Horizontally</span>
+            <span>Split Down</span>
             <kbd>Ctrl+Shift+O</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onSplit(pane.id, 'left');
+            }}
+          >
+            <span>Split Left</span>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onSplit(pane.id, 'top');
+            }}
+          >
+            <span>Split Top</span>
           </button>
           <button
             role="menuitem"
@@ -492,6 +553,52 @@ export function TerminalPane({
             <span>Duplicate Pane</span>
             <kbd>Ctrl+Shift+D</kbd>
           </button>
+          <div className="menu-separator" />
+          <button
+            role="menuitem"
+            className="menu-row"
+            disabled={!canFloat && !isFloating}
+            onClick={() => {
+              setContextMenu(null);
+              onToggleFloat(pane.id);
+            }}
+          >
+            <span>{isFloating ? 'Dock Pane' : 'Float Pane'}</span>
+            <kbd>Ctrl+Alt+Enter</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onRenamePane(pane.id);
+            }}
+          >
+            <span>Rename Pane…</span>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            disabled={!canMoveToTab}
+            onClick={() => {
+              setContextMenu(null);
+              onMovePaneToTab(pane.id);
+            }}
+          >
+            <span>Move Pane to Tab…</span>
+          </button>
+          {showPaneCount && !isFloating && (
+            <button
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setContextMenu(null);
+                onBalanceSplits();
+              }}
+            >
+              <span>Balance Splits</span>
+            </button>
+          )}
           {canClosePane && (
             <>
               <div className="menu-separator" />
@@ -508,6 +615,16 @@ export function TerminalPane({
             </>
           )}
         </div>
+      )}
+      {isFloating && onResizeFloatStart && (
+        <div
+          className="floating-resize-handle"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onResizeFloatStart(pane.id, e);
+          }}
+          aria-hidden="true"
+        />
       )}
     </div>
   );

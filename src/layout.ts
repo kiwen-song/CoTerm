@@ -17,26 +17,32 @@ export function createTab(profileId: string, cwd?: string): { tab: TabState; pan
   };
 }
 
+export type SplitDirection = 'left' | 'right' | 'top' | 'bottom' | 'horizontal' | 'vertical';
+
 export function splitLayoutNode(
   node: LayoutNode,
   targetPaneId: string,
-  direction: 'horizontal' | 'vertical',
+  side: SplitDirection,
   newPaneId: string,
 ): LayoutNode {
   if (node.kind === 'pane') {
     if (node.paneId !== targetPaneId) return node;
+    const direction: 'horizontal' | 'vertical' =
+      side === 'horizontal' || side === 'top' || side === 'bottom' ? 'horizontal' : 'vertical';
+    const placeBefore = side === 'left' || side === 'top';
+    const leaf: LayoutNode = { kind: 'pane', paneId: newPaneId };
     return {
       kind: 'split',
       id: crypto.randomUUID(),
       direction,
       ratio: 0.5,
-      a: node,
-      b: { kind: 'pane', paneId: newPaneId },
+      a: placeBefore ? leaf : node,
+      b: placeBefore ? node : leaf,
     };
   }
-  const nextA = splitLayoutNode(node.a, targetPaneId, direction, newPaneId);
+  const nextA = splitLayoutNode(node.a, targetPaneId, side, newPaneId);
   if (nextA !== node.a) return { ...node, a: nextA };
-  const nextB = splitLayoutNode(node.b, targetPaneId, direction, newPaneId);
+  const nextB = splitLayoutNode(node.b, targetPaneId, side, newPaneId);
   if (nextB !== node.b) return { ...node, b: nextB };
   return node;
 }
@@ -49,6 +55,43 @@ export function collectPaneIds(node: LayoutNode, out: string[] = []): string[] {
     collectPaneIds(node.b, out);
   }
   return out;
+}
+
+export function collectTabPaneIds(tab: TabState): string[] {
+  const tiled = collectPaneIds(tab.root);
+  const floating = tab.floatingPanes?.map((f) => f.paneId) ?? [];
+  return floating.length ? [...tiled, ...floating] : tiled;
+}
+
+export function swapLayoutPanes(node: LayoutNode, paneA: string, paneB: string): LayoutNode {
+  if (paneA === paneB) return node;
+  if (node.kind === 'pane') {
+    if (node.paneId === paneA) return { ...node, paneId: paneB };
+    if (node.paneId === paneB) return { ...node, paneId: paneA };
+    return node;
+  }
+  const nextA = swapLayoutPanes(node.a, paneA, paneB);
+  const nextB = swapLayoutPanes(node.b, paneA, paneB);
+  if (nextA === node.a && nextB === node.b) return node;
+  return { ...node, a: nextA, b: nextB };
+}
+
+function countAxisSpan(node: LayoutNode, axis: 'horizontal' | 'vertical'): number {
+  if (node.kind === 'pane') return 1;
+  const a = countAxisSpan(node.a, axis);
+  const b = countAxisSpan(node.b, axis);
+  return node.direction === axis ? a + b : Math.max(a, b);
+}
+
+export function balanceLayoutNode(node: LayoutNode): LayoutNode {
+  if (node.kind === 'pane') return node;
+  const a = balanceLayoutNode(node.a);
+  const b = balanceLayoutNode(node.b);
+  const spanA = countAxisSpan(a, node.direction);
+  const spanB = countAxisSpan(b, node.direction);
+  const ratio = Math.min(0.85, Math.max(0.15, spanA / (spanA + spanB)));
+  if (a === node.a && b === node.b && Math.abs(node.ratio - ratio) < 0.0001) return node;
+  return { ...node, a, b, ratio };
 }
 
 export function removeLayoutLeaf(

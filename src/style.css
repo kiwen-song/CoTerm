@@ -706,7 +706,6 @@ svg {
 
 .terminal-pane {
   position: absolute;
-  inset: 0;
   overflow: hidden;
   will-change: opacity, transform;
 }
@@ -724,7 +723,7 @@ svg {
   pointer-events: none;
 }
 
-.terminal-pane.multi-pane .split-pane-slot {
+.split-pane-slot.multi-pane {
   padding: 2px;
 }
 
@@ -746,8 +745,74 @@ svg {
     background-color var(--dur-slow) var(--ease-standard);
 }
 
-.terminal-pane.multi-pane .terminal-pane-cell.pane-focused {
+.split-pane-slot.multi-pane .terminal-pane-cell.pane-focused {
   border-color: rgba(255, 255, 255, 0.24);
+}
+
+.floating-pane-slot .terminal-pane-cell.pane-floating {
+  background: #101216;
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.floating-pane-slot .terminal-pane-cell.pane-floating.pane-focused {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.pane-floating .pane-toolbar {
+  cursor: move;
+}
+
+.floating-resize-handle {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  z-index: 4;
+}
+
+.floating-resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid rgba(255, 255, 255, 0.28);
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.28);
+}
+
+.floating-minimized-bar {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.floating-minimized-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(20, 22, 26, 0.92);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.floating-minimized-chip:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(28, 31, 36, 0.96);
 }
 
 .desktop.window-inactive .terminal-pane-cell {

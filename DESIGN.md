@@ -27,6 +27,10 @@ Other shells without prompt integration, and failed process inspections, require
 
 Ctrl+. or the header Eye button toggles Activity: when the left sidebar (Ctrl+/) is closed, it opens the floating `View Activity…` picker modal; when the sidebar is open, it toggles the sidebar between Tabs and Activity views. Activity groups reporting panes by `Blocked`, `Failed`, `Working`, and `Done` (supporting `OSC 7501`, `OSC 133`, terminal bell alerts, and live child processes), and shows `No processes are reporting activity` when idle. Selecting an item focuses its tab and pane and clears its unread marker.
 
+## Pane layout & floating panes
+
+Panes support four-way splitting (`Split Right`, `Split Down`, `Split Left`, `Split Top`), directional swapping (`Ctrl+Alt+Shift+Arrows`), `Balance Splits` (equalizing sibling spans per axis), `Rename Pane…`, `Close Other Panes`, `Move Pane to Tab…` (keeping the live PTY intact), and floating/docking (`Ctrl+Alt+Enter`, draggable & resizable overlay with minimize/restore via `Ctrl+Alt+M` / `Ctrl+Alt+Shift+Enter`).
+
 ## Implementation ownership
 
 `App` owns workspace and close-request state. `workspace.ts` provides pure removal/reordering operations; `TitleBar` emits tab actions and owns only drag feedback. `TabContextMenu` and `TabDialogs` display actions without managing terminals. The existing in-process PTY registry owns shells; `terminal_processes` inspects their Windows process descendants only when a close is requested. The terminal controller tracks prompt state. Approved window closure uses Tauri's destroy operation, so it cannot re-enter the native close guard.

@@ -1,4 +1,4 @@
-import { collectPaneIds } from './layout';
+import { collectTabPaneIds } from './layout';
 import type { PaneState, TabState } from './model';
 
 export type ActivityStatus = 'idle' | 'working' | 'blocked' | 'done' | 'failed' | 'exited' | 'unknown';
@@ -186,7 +186,7 @@ export function tabActivityIndicator(
   panes: Record<string, PaneState>,
   processesByPane?: Record<string, string[]>,
 ): { status: ActivityStatus; unread: boolean; bell: boolean } {
-  const ids = collectPaneIds(tab.root);
+  const ids = collectTabPaneIds(tab);
   let bestStatus: ActivityStatus = 'unknown';
   let unread = false;
   let bell = false;
@@ -225,7 +225,7 @@ export function summarizeWorkspaceActivity(
   let unreadDone = 0;
   for (const tab of tabs) {
     if (closingTabs.has(tab.id)) continue;
-    for (const paneId of collectPaneIds(tab.root)) {
+    for (const paneId of collectTabPaneIds(tab)) {
       const pane = panes[paneId];
       if (!pane) continue;
       total += 1;

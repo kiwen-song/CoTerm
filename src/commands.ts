@@ -24,13 +24,27 @@ export type CommandActions = {
   prevTab: () => void;
   splitVertical: () => void;
   splitHorizontal: () => void;
+  splitLeft: () => void;
+  splitTop: () => void;
   duplicatePane: () => void;
   toggleMaximizePane: () => void;
+  balanceSplits: () => void;
+  toggleFloatPane: () => void;
+  newFloatingPane: () => void;
+  minimizeFloatingPane: () => void;
+  minimizeAllFloatingPanes: () => void;
+  movePaneToTab: () => void;
+  renamePane: () => void;
   closePane: () => void;
+  closeOtherPanes: () => void;
   focusLeft: () => void;
   focusRight: () => void;
   focusUp: () => void;
   focusDown: () => void;
+  movePaneLeft: () => void;
+  movePaneRight: () => void;
+  movePaneUp: () => void;
+  movePaneDown: () => void;
   copy: () => void;
   paste: () => void;
   selectAll: () => void;
@@ -48,7 +62,11 @@ export type CommandActions = {
   closeWindow: () => void;
   canSplitOrClosePane: boolean;
   isMaximizedPane: boolean;
+  isFloatingPane: boolean;
+  canFloatPane: boolean;
+  hasFloatingPanes: boolean;
   hasMultiplePanes: boolean;
+  hasMultipleTiledPanes: boolean;
   hasMultipleTabs: boolean;
 };
 
@@ -92,19 +110,33 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
     },
     {
       id: 'pane.splitVertical',
-      label: 'Split Pane Vertically',
+      label: 'Split Right',
       category: 'Pane',
       shortcut: 'Ctrl+Shift+E',
-      keywords: 'left right side by side',
+      keywords: 'vertical side by side',
       run: actions.splitVertical,
     },
     {
       id: 'pane.splitHorizontal',
-      label: 'Split Pane Horizontally',
+      label: 'Split Down',
       category: 'Pane',
       shortcut: 'Ctrl+Shift+O',
-      keywords: 'top bottom stack',
+      keywords: 'horizontal top bottom stack',
       run: actions.splitHorizontal,
+    },
+    {
+      id: 'pane.splitLeft',
+      label: 'Split Left',
+      category: 'Pane',
+      keywords: 'vertical left',
+      run: actions.splitLeft,
+    },
+    {
+      id: 'pane.splitTop',
+      label: 'Split Top',
+      category: 'Pane',
+      keywords: 'horizontal up top',
+      run: actions.splitTop,
     },
     {
       id: 'pane.duplicate',
@@ -119,8 +151,64 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       label: actions.isMaximizedPane ? 'Restore Pane Size' : 'Maximize Pane',
       category: 'Pane',
       shortcut: 'Ctrl+Shift+Z',
-      disabled: !actions.hasMultiplePanes && !actions.isMaximizedPane,
+      disabled: !actions.hasMultipleTiledPanes && !actions.isMaximizedPane,
       run: actions.toggleMaximizePane,
+    },
+    {
+      id: 'pane.balance',
+      label: 'Balance Splits',
+      category: 'Pane',
+      keywords: 'equalize evenly distribute resize layout',
+      disabled: !actions.hasMultipleTiledPanes,
+      run: actions.balanceSplits,
+    },
+    {
+      id: 'pane.float',
+      label: actions.isFloatingPane ? 'Dock Pane' : 'Float Pane',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Enter',
+      keywords: 'floating window overlay detach',
+      disabled: !actions.canFloatPane && !actions.isFloatingPane,
+      run: actions.toggleFloatPane,
+    },
+    {
+      id: 'pane.newFloating',
+      label: 'New Floating Pane',
+      category: 'Pane',
+      keywords: 'scratchpad popup floating',
+      run: actions.newFloatingPane,
+    },
+    {
+      id: 'pane.minimizeFloating',
+      label: 'Minimize Floating Window',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+M',
+      disabled: !actions.isFloatingPane,
+      run: actions.minimizeFloatingPane,
+    },
+    {
+      id: 'pane.minimizeAllFloating',
+      label: 'Minimize Floating Windows',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+Enter',
+      disabled: !actions.hasFloatingPanes,
+      run: actions.minimizeAllFloatingPanes,
+    },
+    {
+      id: 'pane.moveToTab',
+      label: 'Move Pane to Tab…',
+      category: 'Pane',
+      keywords: 'move send other tab',
+      disabled: !actions.hasMultipleTabs,
+      run: actions.movePaneToTab,
+    },
+    {
+      id: 'pane.rename',
+      label: 'Rename Pane…',
+      category: 'Pane',
+      keywords: 'title custom name',
+      disabled: !actions.canSplitOrClosePane,
+      run: actions.renamePane,
     },
     {
       id: 'pane.close',
@@ -130,11 +218,18 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       run: actions.closePane,
     },
     {
+      id: 'pane.closeOthers',
+      label: 'Close Other Panes',
+      category: 'Pane',
+      disabled: !actions.hasMultiplePanes,
+      run: actions.closeOtherPanes,
+    },
+    {
       id: 'pane.focusLeft',
       label: 'Focus Pane Left',
       category: 'Pane',
       shortcut: 'Alt+Left',
-      disabled: !actions.hasMultiplePanes,
+      disabled: !actions.hasMultipleTiledPanes,
       run: actions.focusLeft,
     },
     {
@@ -142,7 +237,7 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       label: 'Focus Pane Right',
       category: 'Pane',
       shortcut: 'Alt+Right',
-      disabled: !actions.hasMultiplePanes,
+      disabled: !actions.hasMultipleTiledPanes,
       run: actions.focusRight,
     },
     {
@@ -150,7 +245,7 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       label: 'Focus Pane Up',
       category: 'Pane',
       shortcut: 'Alt+Up',
-      disabled: !actions.hasMultiplePanes,
+      disabled: !actions.hasMultipleTiledPanes,
       run: actions.focusUp,
     },
     {
@@ -158,8 +253,44 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       label: 'Focus Pane Down',
       category: 'Pane',
       shortcut: 'Alt+Down',
-      disabled: !actions.hasMultiplePanes,
+      disabled: !actions.hasMultipleTiledPanes,
       run: actions.focusDown,
+    },
+    {
+      id: 'pane.moveLeft',
+      label: 'Move Pane Left',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+Left',
+      keywords: 'swap rearrange',
+      disabled: !actions.hasMultipleTiledPanes,
+      run: actions.movePaneLeft,
+    },
+    {
+      id: 'pane.moveRight',
+      label: 'Move Pane Right',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+Right',
+      keywords: 'swap rearrange',
+      disabled: !actions.hasMultipleTiledPanes,
+      run: actions.movePaneRight,
+    },
+    {
+      id: 'pane.moveUp',
+      label: 'Move Pane Up',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+Up',
+      keywords: 'swap rearrange',
+      disabled: !actions.hasMultipleTiledPanes,
+      run: actions.movePaneUp,
+    },
+    {
+      id: 'pane.moveDown',
+      label: 'Move Pane Down',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+Down',
+      keywords: 'swap rearrange',
+      disabled: !actions.hasMultipleTiledPanes,
+      run: actions.movePaneDown,
     },
     {
       id: 'edit.copy',

@@ -472,9 +472,15 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   terminal.textarea?.addEventListener('paste', onNativePaste, true);
 
   terminal.attachCustomKeyEventHandler((event) => {
-    // Allow app-level Ctrl+Shift+F / Ctrl+Shift+P / Ctrl+Shift+T / W / Alt+Arrow shortcuts to bubble.
+    // Allow app-level Ctrl+Shift+F / Ctrl+Shift+P / Ctrl+Shift+T / W / Alt+Arrow / Ctrl+Alt pane shortcuts to bubble.
     if (event.altKey && !event.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
       return false;
+    }
+    if (event.ctrlKey && event.altKey) {
+      const k = event.key.toLowerCase();
+      if (event.key === 'Enter' || k === 'm' || (event.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key))) {
+        return false;
+      }
     }
     if (event.ctrlKey && !event.shiftKey && !event.altKey) {
       if (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0' || event.key === ',' || event.key === '.' || event.key === '/') {
