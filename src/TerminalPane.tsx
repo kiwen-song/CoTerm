@@ -1,50 +1,498 @@
-import { useEffect, useRef, useState } from 'react';
-import { Copy, Maximize2, PanelLeft, PanelTop, Terminal as TerminalIcon, X } from 'lucide-react';
-import { tabLabel, tabPath, type DesktopInfo, type Tab } from './model';
-import { attachTerminal } from './terminal';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CaseSensitive,
+  Copy,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelTop,
+  Regex,
+  Search,
+  Terminal as TerminalIcon,
+  X,
+} from 'lucide-react';
+import { paneLabel, panePath, type DesktopInfo, type PaneState, type TerminalSettings } from './model';
+import { attachTerminal, type ExitInfo, type SearchMatchState, type TerminalController } from './terminal';
 
 type Props = {
-  tab: Tab;
+  pane: PaneState;
   desktop?: DesktopInfo;
+  settings: TerminalSettings;
   visible: boolean;
   focused: boolean;
-  onDirectory: (id: string, cwd: string) => void;
+  isActivePane: boolean;
+  canClosePane: boolean;
+  isMaximized: boolean;
+  showPaneCount: boolean;
+  onFocusPane: (paneId: string) => void;
+  onDirectory: (paneId: string, cwd: string) => void;
+  onTitle: (paneId: string, title: string) => void;
+  onExitState: (paneId: string, exited?: string) => void;
+  onSplit: (paneId: string, direction: 'vertical' | 'horizontal') => void;
+  onDuplicate: (paneId: string) => void;
+  onToggleMaximize: (paneId: string) => void;
+  onClosePane: (paneId: string) => void;
+  onConfirmPaste: (text: string, accept: () => void) => void;
+  onZoomDelta: (delta: number) => void;
+  registerController: (paneId: string, controller: TerminalController | null) => void;
+  findTrigger: number;
 };
 
-export function TerminalPane({ tab, desktop, visible, focused, onDirectory }: Props) {
+type ContextMenuState = { x: number; y: number };
+
+export function TerminalPane({
+  pane,
+  desktop,
+  settings,
+  visible,
+  focused,
+  isActivePane,
+  canClosePane,
+  isMaximized,
+  showPaneCount,
+  onFocusPane,
+  onDirectory,
+  onTitle,
+  onExitState,
+  onSplit,
+  onDuplicate,
+  onToggleMaximize,
+  onClosePane,
+  onConfirmPaste,
+  onZoomDelta,
+  registerController,
+  findTrigger,
+}: Props) {
   const host = useRef<HTMLDivElement>(null);
-  const instance = useRef<ReturnType<typeof attachTerminal> | null>(null);
-  const [exit, setExit] = useState('');
+  const instance = useRef<TerminalController | null>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const contextRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
   const [attempt, setAttempt] = useState(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [regexMode, setRegexMode] = useState(false);
+  const [matchState, setMatchState] = useState<SearchMatchState>({ resultIndex: -1, resultCount: 0 });
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const callbacksRef = useRef({
+    onDirectory,
+    onTitle,
+    onExitState,
+    onClosePane,
+    onConfirmPaste,
+    onZoomDelta,
+  });
+  callbacksRef.current = {
+    onDirectory,
+    onTitle,
+    onExitState,
+    onClosePane,
+    onConfirmPaste,
+    onZoomDelta,
+  };
+
   useEffect(() => {
-    const terminal = attachTerminal(host.current!, tab.shell, setExit, (cwd) => onDirectory(tab.id, cwd));
-    instance.current = terminal;
-    return () => { instance.current = null; terminal.dispose(); };
-  }, [tab.id, tab.shell, onDirectory, attempt]);
+    const controller = attachTerminal(host.current!, {
+      paneId: pane.id,
+      profileId: pane.profileId,
+      cwd: pane.cwd,
+      settings: settingsRef.current,
+      visible,
+      onExit(info: ExitInfo) {
+        if (info.exitCode === 0 && !info.error) {
+          callbacksRef.current.onClosePane(pane.id);
+        } else {
+          const msg = info.error ?? `Process exited with code ${info.exitCode ?? 'unknown'}.`;
+          callbacksRef.current.onExitState(pane.id, msg);
+        }
+      },
+      onDirectory(cwd) {
+        callbacksRef.current.onDirectory(pane.id, cwd);
+      },
+      onTitle(title) {
+        callbacksRef.current.onTitle(pane.id, title);
+      },
+      onSearchResults(res) {
+        setMatchState(res);
+      },
+      onContextMenu(x, y) {
+        onFocusPane(pane.id);
+        setContextMenu({ x, y });
+      },
+      onConfirmPaste(text, accept) {
+        callbacksRef.current.onConfirmPaste(text, accept);
+      },
+      onZoomDelta(delta) {
+        callbacksRef.current.onZoomDelta(delta);
+      },
+    });
+    instance.current = controller;
+    registerController(pane.id, controller);
+    return () => {
+      registerController(pane.id, null);
+      instance.current = null;
+      controller.dispose();
+    };
+  }, [pane.id, pane.profileId, attempt, registerController]);
+
   useEffect(() => {
-    if (focused) instance.current?.focus();
-  }, [focused, attempt]);
+    instance.current?.setVisible(visible);
+  }, [visible]);
+
+  useEffect(() => {
+    instance.current?.updateSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (focused && !findOpen && !contextMenu) {
+      instance.current?.focus();
+    }
+  }, [focused, attempt, findOpen, contextMenu]);
+
+  useEffect(() => {
+    if (findTrigger > 0) {
+      setFindOpen(true);
+      requestAnimationFrame(() => {
+        findInput.current?.focus();
+        findInput.current?.select();
+      });
+    }
+  }, [findTrigger]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    instance.current?.findNext(findQuery, { caseSensitive, regex: regexMode, incremental: true });
+  }, [findOpen, findQuery, caseSensitive, regexMode]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = (e: PointerEvent) => {
+      if (!contextRef.current?.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', close, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [contextMenu]);
+
+  function closeFind() {
+    setFindOpen(false);
+    instance.current?.clearSearch();
+    instance.current?.focus();
+  }
+
+  function handleFindKeys(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeFind();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        instance.current?.findPrevious(findQuery, { caseSensitive, regex: regexMode });
+      } else {
+        instance.current?.findNext(findQuery, { caseSensitive, regex: regexMode });
+      }
+    }
+  }
+
+  const label = paneLabel(pane, desktop);
+  const path = panePath(pane, desktop);
+  const hasExit = Boolean(pane.exited);
+  const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 210) : 0;
+  const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - 290) : 0;
 
   return (
-    <section className="terminal-pane" role="tabpanel" id={`pane-${tab.id}`} aria-labelledby={`tab-${tab.id}`} hidden={!visible}>
+    <div
+      className={`terminal-pane-cell${isActivePane ? ' pane-focused' : ''}`}
+      data-pane-id={pane.id}
+      onPointerDown={() => onFocusPane(pane.id)}
+    >
       <div className="pane-toolbar">
         <div className="pane-caption">
-          <TerminalIcon size={14} />
-          <span>{tabLabel(tab, desktop)}</span>
-          <span className="path" title={tabPath(tab, desktop)}>{tabPath(tab, desktop)}</span>
+          <i className={`status-dot${hasExit ? ' exited' : ''}`} aria-hidden="true" />
+          <TerminalIcon size={13} />
+          <span className="pane-shell">{label}</span>
+          {pane.title && pane.title !== label && (
+            <span className="pane-title-sep" title={pane.title}>
+              · {pane.title}
+            </span>
+          )}
+          <span className="path" title={path}>
+            {path}
+          </span>
         </div>
         <div className="pane-tools">
-          {([[PanelLeft, 'Split vertically'], [PanelTop, 'Split horizontally'], [Copy, 'Duplicate pane'],
-            [Maximize2, 'Maximize pane'], [X, 'Close pane']] as const).map(([Icon, label]) => (
-            <button className="icon-button" title={label} aria-label={label} disabled key={label}><Icon /></button>
-          ))}
+          <button
+            className="icon-button"
+            title="Split vertically (Ctrl+Shift+E)"
+            aria-label="Split vertically"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSplit(pane.id, 'vertical');
+            }}
+          >
+            <PanelLeft />
+          </button>
+          <button
+            className="icon-button"
+            title="Split horizontally (Ctrl+Shift+O)"
+            aria-label="Split horizontally"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSplit(pane.id, 'horizontal');
+            }}
+          >
+            <PanelTop />
+          </button>
+          <button
+            className="icon-button"
+            title="Duplicate pane (Ctrl+Shift+D)"
+            aria-label="Duplicate pane"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDuplicate(pane.id);
+            }}
+          >
+            <Copy />
+          </button>
+          <button
+            className="icon-button"
+            title={isMaximized ? 'Restore pane (Ctrl+Shift+Z)' : 'Maximize pane (Ctrl+Shift+Z)'}
+            aria-label={isMaximized ? 'Restore pane' : 'Maximize pane'}
+            disabled={!showPaneCount && !isMaximized}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMaximize(pane.id);
+            }}
+          >
+            {isMaximized ? <Minimize2 /> : <Maximize2 />}
+          </button>
+          <button
+            className="icon-button"
+            title="Close pane"
+            aria-label="Close pane"
+            disabled={!canClosePane}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClosePane(pane.id);
+            }}
+          >
+            <X />
+          </button>
         </div>
       </div>
+
+      {findOpen && (
+        <div className="find-bar" role="search" aria-label="Find in terminal">
+          <Search size={13} className="find-icon" aria-hidden="true" />
+          <input
+            ref={findInput}
+            className="find-input"
+            placeholder="Find in terminal…"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={handleFindKeys}
+          />
+          <span className="find-count">
+            {findQuery
+              ? matchState.resultCount > 0
+                ? `${Math.max(1, matchState.resultIndex + 1)} / ${matchState.resultCount}`
+                : '0 / 0'
+              : ''}
+          </span>
+          <button
+            type="button"
+            className={`icon-button find-toggle${caseSensitive ? ' active' : ''}`}
+            title="Match case"
+            aria-pressed={caseSensitive}
+            onClick={() => setCaseSensitive((v) => !v)}
+          >
+            <CaseSensitive />
+          </button>
+          <button
+            type="button"
+            className={`icon-button find-toggle${regexMode ? ' active' : ''}`}
+            title="Use regular expression"
+            aria-pressed={regexMode}
+            onClick={() => setRegexMode((v) => !v)}
+          >
+            <Regex />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title="Previous match (Shift+Enter)"
+            aria-label="Previous match"
+            onClick={() => instance.current?.findPrevious(findQuery, { caseSensitive, regex: regexMode })}
+          >
+            <ArrowUp />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title="Next match (Enter)"
+            aria-label="Next match"
+            onClick={() => instance.current?.findNext(findQuery, { caseSensitive, regex: regexMode })}
+          >
+            <ArrowDown />
+          </button>
+          <button type="button" className="icon-button" title="Close find (Esc)" aria-label="Close find" onClick={closeFind}>
+            <X />
+          </button>
+        </div>
+      )}
+
       <div className="terminal-host" ref={host} />
-      {exit && <div className="exit-status" role="status">
-        <span>{exit}</span>
-        <button onClick={() => { setExit(''); setAttempt((n) => n + 1); }}>Restart shell</button>
-      </div>}
-    </section>
+
+      {pane.exited && (
+        <div className="exit-status" role="status">
+          <span>{pane.exited}</span>
+          <div className="exit-actions">
+            {canClosePane && (
+              <button className="secondary-button" onClick={() => onClosePane(pane.id)}>
+                Close pane
+              </button>
+            )}
+            <button
+              className="primary-button"
+              onClick={() => {
+                onExitState(pane.id, undefined);
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Restart shell
+            </button>
+          </div>
+        </div>
+      )}
+
+      {contextMenu && (
+        <div
+          ref={contextRef}
+          className="menu-surface pane-context-menu"
+          role="menu"
+          style={{ left: menuLeft, top: menuTop }}
+        >
+          <button
+            role="menuitem"
+            className="menu-row"
+            disabled={!instance.current?.hasSelection()}
+            onClick={() => {
+              instance.current?.copySelection();
+              setContextMenu(null);
+            }}
+          >
+            <span>Copy</span>
+            <kbd>Ctrl+Shift+C</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              void instance.current?.pasteFromClipboard();
+              setContextMenu(null);
+            }}
+          >
+            <span>Paste</span>
+            <kbd>Ctrl+Shift+V</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              instance.current?.selectAll();
+              setContextMenu(null);
+            }}
+          >
+            <span>Select All</span>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              setFindOpen(true);
+              requestAnimationFrame(() => findInput.current?.focus());
+            }}
+          >
+            <span>Find…</span>
+            <kbd>Ctrl+Shift+F</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              instance.current?.clearBuffer();
+              setContextMenu(null);
+            }}
+          >
+            <span>Clear Buffer</span>
+          </button>
+          <div className="menu-separator" />
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onSplit(pane.id, 'vertical');
+            }}
+          >
+            <span>Split Vertically</span>
+            <kbd>Ctrl+Shift+E</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onSplit(pane.id, 'horizontal');
+            }}
+          >
+            <span>Split Horizontally</span>
+            <kbd>Ctrl+Shift+O</kbd>
+          </button>
+          <button
+            role="menuitem"
+            className="menu-row"
+            onClick={() => {
+              setContextMenu(null);
+              onDuplicate(pane.id);
+            }}
+          >
+            <span>Duplicate Pane</span>
+            <kbd>Ctrl+Shift+D</kbd>
+          </button>
+          {canClosePane && (
+            <>
+              <div className="menu-separator" />
+              <button
+                role="menuitem"
+                className="menu-row"
+                onClick={() => {
+                  setContextMenu(null);
+                  onClosePane(pane.id);
+                }}
+              >
+                <span>Close Pane</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

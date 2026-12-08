@@ -1,27 +1,56 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AppWindow, Check, ChevronRight, Command, Info, Plus, Settings, Terminal } from 'lucide-react';
-import { shellNames, type Shell } from './model';
+import { AppWindow, Check, ChevronRight, Command, Info, Plus, Search, Settings, Terminal } from 'lucide-react';
+import type { CommandCategory, CommandDef } from './commands';
+import type { ShellProfile } from './model';
 import type { MenuPosition } from './TitleBar';
 
 type Props = {
   position: MenuPosition;
-  defaultShell: Shell;
+  closing: boolean;
+  profiles: ShellProfile[];
+  defaultProfileId: string;
+  commands: CommandDef[];
   onDismiss: () => void;
-  onNew: (shell: Shell) => void;
+  onNew: (profileId: string) => void;
+  onOpenCommandPalette: () => void;
   onSettings: () => void;
   onAbout: () => void;
   onCloseWindow: () => void;
 };
-type Item = { label: string; icon?: ReactNode; shortcut?: string; run?: () => void; branch?: boolean };
 
-export function AppMenu({ position, defaultShell, onDismiss, onNew, onSettings, onAbout, onCloseWindow }: Props) {
+type BranchKind = 'shells' | CommandCategory;
+
+type Item = {
+  label: string;
+  icon?: ReactNode;
+  shortcut?: string;
+  run?: () => void;
+  branch?: BranchKind;
+};
+
+export function AppMenu({
+  position,
+  closing,
+  profiles,
+  defaultProfileId,
+  commands,
+  onDismiss,
+  onNew,
+  onOpenCommandPalette,
+  onSettings,
+  onAbout,
+  onCloseWindow,
+}: Props) {
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const branch = useRef<HTMLButtonElement>(null);
+  const branchRefs = useRef<Map<BranchKind, HTMLButtonElement>>(new Map());
+  const flyoutTimer = useRef<number | undefined>(undefined);
   const [query, setQuery] = useState('');
-  const [flyout, setFlyout] = useState(false);
+  const [flyout, setFlyout] = useState<{ kind: BranchKind; closing: boolean } | null>(null);
   const main = position.kind === 'main';
+
   useEffect(() => {
+    if (closing) return;
     if (main) search.current?.focus();
     else root.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const outside = (e: PointerEvent) => {
@@ -30,69 +59,212 @@ export function AppMenu({ position, defaultShell, onDismiss, onNew, onSettings, 
     };
     window.addEventListener('pointerdown', outside);
     return () => window.removeEventListener('pointerdown', outside);
-  }, [main, onDismiss]);
+  }, [main, closing, onDismiss]);
+
+  useEffect(() => () => window.clearTimeout(flyoutTimer.current), []);
+
+  function openFlyout(kind: BranchKind) {
+    window.clearTimeout(flyoutTimer.current);
+    flyoutTimer.current = undefined;
+    setFlyout({ kind, closing: false });
+  }
+
+  function closeFlyout() {
+    setFlyout((prev) => {
+      if (!prev || prev.closing) return prev;
+      window.clearTimeout(flyoutTimer.current);
+      flyoutTimer.current = window.setTimeout(() => {
+        flyoutTimer.current = undefined;
+        setFlyout(null);
+      }, 115);
+      return { ...prev, closing: true };
+    });
+  }
 
   function shellItems() {
-    return (Object.keys(shellNames) as Shell[]).map((shell) =>
-      <button role="menuitem" key={shell} className="menu-row" onClick={() => onNew(shell)}>
-        <Terminal /><span>{shellNames[shell]}</span>{shell === defaultShell && <Check className="default-check" aria-label="Default shell" />}
-      </button>);
+    return profiles.map((profile) => (
+      <button role="menuitem" key={profile.id} className="menu-row" onClick={() => onNew(profile.id)}>
+        <Terminal />
+        <span>{profile.name}</span>
+        {profile.id === defaultProfileId && <Check className="default-check" aria-label="Default shell" />}
+      </button>
+    ));
   }
+
+  function categoryItems(category: CommandCategory) {
+    return commands
+      .filter((c) => c.category === category)
+      .map((cmd) => (
+        <button
+          role="menuitem"
+          key={cmd.id}
+          className="menu-row"
+          disabled={cmd.disabled}
+          onClick={() => {
+            onDismiss();
+            requestAnimationFrame(() => cmd.run());
+          }}
+        >
+          <span>{cmd.label}</span>
+          {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
+        </button>
+      ));
+  }
+
   const groups: Item[][] = [
-    [{ label: 'New Tab', icon: <Plus />, shortcut: 'Ctrl+Shift+T', run: () => onNew(defaultShell) },
+    [
+      { label: 'New Tab', icon: <Plus />, shortcut: 'Ctrl+Shift+T', run: () => onNew(defaultProfileId) },
       { label: 'New Window', icon: <AppWindow />, shortcut: 'Ctrl+N' },
-      { label: 'Open New Tab', branch: true, run: () => setFlyout(true) }],
-    ['Tab', 'Pane', 'Edit', 'View', 'Session', 'Favorites', 'Preferences', 'Server'].map((label) => ({ label, branch: true })),
-    [{ label: 'Settings…', icon: <Settings />, shortcut: 'Ctrl+,', run: onSettings },
-      { label: 'Command Palette…', icon: <Command />, shortcut: 'Ctrl+Shift+P' }],
-    [{ label: 'Check for Updates…' }, { label: 'About CoTerm', icon: <Info />, shortcut: 'F1', run: onAbout }],
+      { label: 'Open New Tab', branch: 'shells', run: () => openFlyout('shells') },
+    ],
+    (['Tab', 'Pane', 'Edit', 'View'] as const).map((cat) => ({
+      label: cat,
+      branch: cat,
+      run: () => openFlyout(cat),
+    })),
+    [
+      { label: 'Settings…', icon: <Settings />, shortcut: 'Ctrl+,', run: onSettings },
+      { label: 'Command Palette…', icon: <Command />, shortcut: 'Ctrl+Shift+P', run: onOpenCommandPalette },
+    ],
+    [{ label: 'About CoTerm', icon: <Info />, shortcut: 'F1', run: onAbout }],
     [{ label: 'Close Window', icon: <AppWindow />, shortcut: 'Alt+F4', run: onCloseWindow }],
   ];
-  const filtered = groups.map((group) => group.filter((item) => item.label.toLowerCase().includes(query.toLowerCase()))).filter((g) => g.length);
-  const width = main ? 278 : 202;
-  const left = Math.max(4, Math.min(position.left, window.innerWidth - width - 6));
-  const branchBounds = branch.current?.getBoundingClientRect();
+
+  const filtered = groups
+    .map((group) => group.filter((item) => item.label.toLowerCase().includes(query.toLowerCase())))
+    .filter((g) => g.length);
+
+  const width = main ? 282 : 224;
+  const left = Math.max(6, Math.min(position.left, window.innerWidth - width - 6));
+  const activeBranchEl = flyout ? branchRefs.current.get(flyout.kind) : undefined;
+  const branchBounds = activeBranchEl?.getBoundingClientRect();
+  const flyoutWidth = 248;
+  const flyoutOnRight = left + width + flyoutWidth + 10 < window.innerWidth;
 
   function keys(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && flyout)) {
-      e.preventDefault(); e.stopPropagation();
-      if (flyout) { setFlyout(false); branch.current?.focus(); } else onDismiss();
+    if (closing) return;
+    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && flyout && !flyout.closing)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (flyout && !flyout.closing) {
+        const currentKind = flyout.kind;
+        closeFlyout();
+        branchRefs.current.get(currentKind)?.focus();
+      } else {
+        onDismiss();
+      }
       return;
     }
-    if (e.key === 'ArrowRight' && document.activeElement === branch.current) {
-      e.preventDefault(); setFlyout(true);
-      requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('.flyout button')?.focus());
-      return;
+    if (e.key === 'ArrowRight') {
+      const focused = document.activeElement as HTMLButtonElement | null;
+      const matched = Array.from(branchRefs.current.entries()).find(([, el]) => el === focused);
+      if (matched) {
+        e.preventDefault();
+        openFlyout(matched[0]);
+        requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('.flyout button:enabled')?.focus());
+        return;
+      }
     }
-    const container = (document.activeElement as Element | null)?.closest('.flyout') ?? root.current?.querySelector('.menu-surface');
+    const container =
+      (document.activeElement as Element | null)?.closest('.flyout') ?? root.current?.querySelector('.menu-surface');
     const buttons = Array.from(container?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? []);
-    if (e.key === 'Enter' && document.activeElement === search.current) { e.preventDefault(); buttons[0]?.click(); }
+    if (e.key === 'Enter' && document.activeElement === search.current) {
+      e.preventDefault();
+      buttons[0]?.click();
+    }
     if (!buttons.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
     e.preventDefault();
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     buttons[(index + (e.key === 'ArrowDown' ? 1 : index < 0 ? 0 : -1) + buttons.length) % buttons.length].focus();
   }
 
-  return <div ref={root} className="menu-position" style={{ left, top: position.top, width }} onKeyDown={keys}>
-    <div className="menu-surface" role="menu" aria-label={main ? 'Application menu' : 'New tab shell'} style={{ maxHeight: `calc(100dvh - ${position.top + 6}px)` }}>
-      {main ? <>
-        <input ref={search} className="menu-search" aria-label="Search menu" placeholder="Search" value={query}
-          onChange={(e) => { setQuery(e.target.value); setFlyout(false); }} />
-        {filtered.map((group, i) => <div className="menu-group" key={i}>
-          {group.map((item) => <button key={item.label} ref={item.branch && item.run ? branch : undefined}
-            className="menu-row" role="menuitem" disabled={!item.run} aria-haspopup={item.branch && item.run ? 'menu' : undefined}
-            aria-expanded={item.branch && item.run ? flyout : undefined} onClick={item.run}
-            onMouseEnter={() => setFlyout(Boolean(item.branch && item.run))}>
-            {item.icon ?? <i />}<span>{item.label}</span>
-            {item.shortcut ? <kbd>{item.shortcut}</kbd> : item.branch ? <ChevronRight className="menu-chevron" /> : null}
-          </button>)}
-        </div>)}
-        {!filtered.length && <p className="empty-search">No matching commands</p>}
-      </> : shellItems()}
+  return (
+    <div
+      ref={root}
+      className="menu-position"
+      data-state={closing ? 'closing' : 'open'}
+      style={{ left, top: position.top, width }}
+      onKeyDown={keys}
+    >
+      <div
+        className="menu-surface"
+        role="menu"
+        aria-label={main ? 'Application menu' : 'New tab shell'}
+        style={{ maxHeight: `calc(100dvh - ${position.top + 8}px)` }}
+      >
+        {main ? (
+          <>
+            <label className="menu-search-field">
+              <Search size={13} aria-hidden="true" />
+              <input
+                ref={search}
+                className="menu-search"
+                aria-label="Search menu"
+                placeholder="Search commands…"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  closeFlyout();
+                }}
+              />
+            </label>
+            {filtered.map((group, i) => (
+              <div className="menu-group" key={i}>
+                {group.map((item) => (
+                  <button
+                    key={item.label}
+                    ref={(el) => {
+                      if (item.branch) {
+                        if (el) branchRefs.current.set(item.branch, el);
+                        else branchRefs.current.delete(item.branch);
+                      }
+                    }}
+                    className="menu-row"
+                    role="menuitem"
+                    disabled={!item.run}
+                    aria-haspopup={item.branch && item.run ? 'menu' : undefined}
+                    aria-expanded={item.branch && flyout?.kind === item.branch && !flyout.closing ? true : undefined}
+                    onClick={item.run}
+                    onMouseEnter={() => {
+                      if (item.branch && item.run) openFlyout(item.branch);
+                      else closeFlyout();
+                    }}
+                  >
+                    {item.icon ?? <i />}
+                    <span>{item.label}</span>
+                    {item.shortcut ? (
+                      <kbd>{item.shortcut}</kbd>
+                    ) : item.branch ? (
+                      <ChevronRight className="menu-chevron" />
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            ))}
+            {!filtered.length && <p className="empty-search">No matching commands</p>}
+          </>
+        ) : (
+          shellItems()
+        )}
+      </div>
+      {main && flyout && branchBounds && (
+        <div
+          className={`menu-surface flyout${flyoutOnRight ? ' side-right' : ' side-left'}`}
+          data-state={closing || flyout.closing ? 'closing' : 'open'}
+          role="menu"
+          aria-label={flyout.kind === 'shells' ? 'Open shell' : `${flyout.kind} commands`}
+          onMouseEnter={() => {
+            if (!closing) openFlyout(flyout.kind);
+          }}
+          style={{
+            width: flyout.kind === 'shells' ? 216 : flyoutWidth,
+            top: Math.min(branchBounds.top - 5, window.innerHeight - 240),
+            left: flyoutOnRight ? left + width + 4 : left - (flyout.kind === 'shells' ? 220 : flyoutWidth + 4),
+          }}
+        >
+          {flyout.kind === 'shells' ? shellItems() : categoryItems(flyout.kind)}
+        </div>
+      )}
     </div>
-    {main && flyout && branchBounds && <div className="menu-surface flyout" role="menu" aria-label="Open shell"
-      style={{ top: Math.min(branchBounds.top - 4, window.innerHeight - 76), left: left + width + 202 < window.innerWidth ? left + width - 1 : left - 200 }}>
-      {shellItems()}
-    </div>}
-  </div>;
+  );
 }

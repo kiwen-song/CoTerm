@@ -1,55 +1,181 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import type { Shell } from './model';
+import { getThemePreset, type TerminalSettings } from './model';
 
-type ExitMessage = { exitCode: number | null; error: string | null };
+export type ExitInfo = { exitCode: number | null; error: string | null };
 type Size = { cols: number; rows: number };
 
-export function attachTerminal(
-  host: HTMLElement,
-  shell: Shell,
-  onExit: (message: string) => void,
-  onDirectory: (cwd: string) => void,
-) {
+const MAX_ACTIVE_WEBGL = 12;
+
+type WebglSlot = {
+  paneId: string;
+  addon: WebglAddon;
+  lastUsed: number;
+};
+
+const webglPool = new Map<string, WebglSlot>();
+let webglClock = 0;
+
+function detachWebgl(paneId: string) {
+  const slot = webglPool.get(paneId);
+  if (!slot) return;
+  webglPool.delete(paneId);
+  try {
+    slot.addon.dispose();
+  } catch {
+    // Ignore already-disposed addon.
+  }
+}
+
+function attachWebgl(paneId: string, terminal: Terminal) {
+  const existing = webglPool.get(paneId);
+  if (existing) {
+    existing.lastUsed = ++webglClock;
+    return;
+  }
+  if (webglPool.size >= MAX_ACTIVE_WEBGL) {
+    let oldestId: string | undefined;
+    let oldestClock = Infinity;
+    for (const [id, slot] of webglPool) {
+      if (slot.lastUsed < oldestClock) {
+        oldestClock = slot.lastUsed;
+        oldestId = id;
+      }
+    }
+    if (oldestId) detachWebgl(oldestId);
+  }
+  const addon = new WebglAddon();
+  try {
+    terminal.loadAddon(addon);
+    const slot: WebglSlot = { paneId, addon, lastUsed: ++webglClock };
+    webglPool.set(paneId, slot);
+    addon.onContextLoss(() => {
+      if (webglPool.get(paneId)?.addon === addon) {
+        detachWebgl(paneId);
+      }
+    });
+  } catch {
+    try {
+      addon.dispose();
+    } catch {
+      // Ignore fallback disposal errors.
+    }
+  }
+}
+
+const FILE_LINK_RE =
+  /(?:[A-Za-z]:\\[^\s"'<>|*?]+|(?:\.\.?\/|\/)[^\s"'<>|*?]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+(?::\d+(?::\d+)?)?)/g;
+
+export type SearchMatchState = {
+  resultIndex: number;
+  resultCount: number;
+};
+
+export type AttachTerminalOptions = {
+  paneId: string;
+  profileId: string;
+  cwd?: string;
+  settings: TerminalSettings;
+  visible: boolean;
+  onExit: (info: ExitInfo) => void;
+  onDirectory: (cwd: string) => void;
+  onTitle: (title: string) => void;
+  onSearchResults: (results: SearchMatchState) => void;
+  onContextMenu: (x: number, y: number) => void;
+  onConfirmPaste: (text: string, accept: () => void) => void;
+  onZoomDelta: (delta: number) => void;
+};
+
+export type TerminalController = ReturnType<typeof attachTerminal>;
+
+export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions) {
+  let currentSettings = options.settings;
+  let currentCwd = options.cwd;
+  let isVisible = options.visible;
+
   const terminal = new Terminal({
     allowProposedApi: true,
-    fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-    fontSize: 16,
-    lineHeight: 1.15,
-    cursorStyle: 'block',
+    allowTransparency: true,
+    fontFamily: currentSettings.fontFamily,
+    fontSize: currentSettings.fontSize,
+    lineHeight: currentSettings.lineHeight,
+    cursorStyle: currentSettings.cursorStyle,
     cursorInactiveStyle: 'outline',
-    cursorBlink: true,
-    scrollback: 10000,
-    theme: {
-      background: '#0b0d10', foreground: '#e3e3e3', cursor: '#eeeeee', cursorAccent: '#0b0d10',
-      selectionBackground: '#47494c', black: '#262626', brightBlack: '#787878',
-      red: '#df8383', green: '#9bbb8c', yellow: '#dbc38c', blue: '#83a8da',
-      magenta: '#c7a4ca', cyan: '#8fbfbd', white: '#d4d4d4',
-      brightRed: '#f19a9a', brightGreen: '#b2d5a4', brightYellow: '#e9d09c',
-      brightBlue: '#a1c0e7', brightMagenta: '#d9b8dc', brightCyan: '#aad3d1', brightWhite: '#ffffff',
-    },
+    cursorBlink: currentSettings.cursorBlink,
+    smoothScrollDuration: 90,
+    scrollback: currentSettings.scrollback,
+    theme: getThemePreset(currentSettings.themeId).theme,
   });
+
   const fit = new FitAddon();
+  const searchAddon = new SearchAddon();
+  const webLinks = new WebLinksAddon((event, uri) => {
+    if (!event.ctrlKey) return;
+    if (isTauri()) {
+      void invoke('open_external', { target: uri, cwd: currentCwd ?? null }).catch(() => {});
+    } else {
+      window.open(uri, '_blank', 'noopener,noreferrer');
+    }
+  });
+
   terminal.loadAddon(fit);
   terminal.loadAddon(new Unicode11Addon());
   terminal.unicode.activeVersion = '11';
+  terminal.loadAddon(searchAddon);
+  terminal.loadAddon(webLinks);
   terminal.open(host);
-  const webgl = new WebglAddon();
-  try {
-    terminal.loadAddon(webgl);
-    webgl.onContextLoss(() => webgl.dispose());
-  } catch {
-    webgl.dispose();
+
+  const searchDisp = searchAddon.onDidChangeResults((res) => {
+    options.onSearchResults(res ?? { resultIndex: -1, resultCount: 0 });
+  });
+
+  const linkProviderDisp = terminal.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      const line = terminal.buffer.active.getLine(bufferLineNumber - 1);
+      if (!line) {
+        callback(undefined);
+        return;
+      }
+      const text = line.translateToString(true);
+      const links: ILink[] = [];
+      FILE_LINK_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = FILE_LINK_RE.exec(text)) !== null) {
+        const raw = match[0].replace(/[),.;:]+$/, (tail) => (tail.startsWith(':') ? tail : ''));
+        if (!raw || raw.startsWith('http://') || raw.startsWith('https://')) continue;
+        const startX = match.index + 1;
+        const endX = match.index + raw.length;
+        links.push({
+          range: {
+            start: { x: startX, y: bufferLineNumber },
+            end: { x: endX, y: bufferLineNumber },
+          },
+          text: raw,
+          activate(event, linkText) {
+            if (!event.ctrlKey || !isTauri()) return;
+            void invoke('open_external', { target: linkText, cwd: currentCwd ?? null }).catch(() => {});
+          },
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  });
+
+  if (isVisible) {
+    attachWebgl(options.paneId, terminal);
   }
 
   const fitView = () => {
     if (host.clientWidth && host.clientHeight) fit.fit();
   };
   fitView();
+
   let frame = 0;
   const observer = new ResizeObserver(() => {
     cancelAnimationFrame(frame);
@@ -57,22 +183,29 @@ export function attachTerminal(
   });
   observer.observe(host);
 
-  // OSC 9;9 is emitted by our PowerShell prompt; OSC 7 is used by GNU/Linux shells.
+  // OSC 9;9 (PowerShell) & OSC 7 (POSIX/WSL) directory tracking.
   terminal.parser.registerOscHandler(9, (data) => {
     if (!data.startsWith('9;')) return false;
-    onDirectory(data.slice(2).replace(/^"|"$/g, ''));
+    const next = data.slice(2).replace(/^"|"$/g, '');
+    currentCwd = next;
+    options.onDirectory(next);
     return true;
   });
   terminal.parser.registerOscHandler(7, (data) => {
     try {
       const url = new URL(data);
       if (url.protocol !== 'file:') return false;
-      onDirectory(decodeURIComponent(url.pathname));
+      const next = decodeURIComponent(url.pathname);
+      currentCwd = next;
+      options.onDirectory(next);
       return true;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   });
+  const titleDisp = terminal.onTitleChange((title) => options.onTitle(title));
 
-  const id = crypto.randomUUID();
+  const sessionId = options.paneId;
   let disposed = false;
   let ended = false;
   let connected = false;
@@ -81,17 +214,17 @@ export function attachTerminal(
   let pendingSize: Size | undefined;
   let resizing = false;
 
-  function finish(message: string) {
+  function finish(info: ExitInfo) {
     if (disposed || ended) return;
     ended = true;
     terminal.options.disableStdin = true;
-    onExit(message);
+    options.onExit(info);
   }
 
   function fail(error: unknown) {
     if (disposed || ended) return;
-    finish(String(error));
-    if (connected) void invoke('close_pty', { id });
+    finish({ exitCode: null, error: String(error) });
+    if (connected) void invoke('close_pty', { id: sessionId });
   }
 
   function acknowledge() {
@@ -100,7 +233,7 @@ export function attachTerminal(
     if (disposed || !parsedBytes) return;
     const bytes = parsedBytes;
     parsedBytes = 0;
-    void invoke('ack_output', { id, bytes }).catch(fail);
+    void invoke('ack_output', { id: sessionId, bytes }).catch(fail);
   }
 
   async function resize(size: Size) {
@@ -111,22 +244,24 @@ export function attachTerminal(
       while (pendingSize && !disposed && !ended) {
         const next = pendingSize;
         pendingSize = undefined;
-        await invoke('resize_pty', { id, ...next });
+        await invoke('resize_pty', { id: sessionId, ...next });
       }
-    } catch (error) { fail(error); }
-    finally { resizing = false; }
+    } catch (error) {
+      fail(error);
+    } finally {
+      resizing = false;
+    }
   }
 
   async function connect() {
     if (!isTauri()) {
-      finish('Open the desktop terminal with npm run tauri dev.');
+      finish({ exitCode: null, error: 'Open the desktop terminal with npm run tauri dev.' });
       return;
     }
-    const output = new Channel<ArrayBuffer | ExitMessage>((message) => {
+    const output = new Channel<ArrayBuffer | ExitInfo>((message) => {
       if (disposed) return;
       if (message instanceof ArrayBuffer) {
         const bytes = message.byteLength;
-        // xterm decodes across chunk boundaries, including split UTF-8 characters.
         terminal.write(new Uint8Array(message), () => {
           if (disposed) return;
           parsedBytes += bytes;
@@ -134,49 +269,268 @@ export function attachTerminal(
           else ackTimer ??= window.setTimeout(acknowledge, 16);
         });
       } else {
-        finish(message.error ?? `Process exited with code ${message.exitCode ?? 'unknown'}.`);
+        finish(message);
       }
     });
-    const buildNumber = await invoke<number>('open_pty', { id, shell, cols: terminal.cols, rows: terminal.rows, output });
+    const buildNumber = await invoke<number>('open_pty', {
+      id: sessionId,
+      profileId: options.profileId,
+      cwd: options.cwd ?? null,
+      cols: terminal.cols,
+      rows: terminal.rows,
+      output,
+    });
     connected = true;
-    if (disposed) await invoke('close_pty', { id });
-    else {
+    if (disposed) {
+      await invoke('close_pty', { id: sessionId });
+    } else {
       terminal.options.windowsPty = { backend: 'conpty', buildNumber };
       if (pendingSize) await resize(pendingSize);
     }
   }
+
   let writes = connect().catch(fail);
   const encoder = new TextEncoder();
   function send(bytes: Uint8Array) {
-    writes = writes.then(async () => {
-      if (disposed || ended) return;
-      await invoke('write_pty', { id, data: Array.from(bytes) });
-    }).catch(fail);
+    writes = writes
+      .then(async () => {
+        if (disposed || ended) return;
+        await invoke('write_pty', bytes, { headers: { 'x-pty-id': sessionId } });
+      })
+      .catch(fail);
   }
+
   terminal.onData((text) => send(encoder.encode(text)));
   terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
   terminal.onResize(resize);
-  terminal.attachCustomKeyEventHandler((event) => {
-    if (!event.ctrlKey || !event.shiftKey || event.altKey) return true;
-    const key = event.key.toLowerCase();
-    if (key !== 'c' && key !== 'v') return true;
-    if (event.type === 'keydown') {
-      if (key === 'c' && terminal.hasSelection()) {
-        event.preventDefault();
-        void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {});
-      }
-      // Chromium's native paste event preserves bracketed-paste mode and IME.
+
+  // Copy-on-select: copy once selection settles (avoid spamming clipboard mid-drag).
+  let pointerDown = false;
+  let copyTimer: number | undefined;
+  let lastCopied = '';
+  const flushCopyOnSelect = () => {
+    window.clearTimeout(copyTimer);
+    copyTimer = undefined;
+    if (disposed || pointerDown || !currentSettings.copyOnSelect || !terminal.hasSelection()) return;
+    const text = terminal.getSelection();
+    if (text && text !== lastCopied) {
+      lastCopied = text;
+      void navigator.clipboard.writeText(text).catch(() => {});
     }
-    return false;
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button === 0) pointerDown = true;
+  };
+  const onPointerUp = () => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    window.setTimeout(flushCopyOnSelect, 20);
+  };
+  host.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointerup', onPointerUp);
+
+  const selectionDisp = terminal.onSelectionChange(() => {
+    if (!currentSettings.copyOnSelect) return;
+    if (!terminal.hasSelection()) {
+      lastCopied = '';
+      return;
+    }
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(flushCopyOnSelect, 70);
   });
+
+  // Right-click context menu.
+  const onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    options.onContextMenu(e.clientX, e.clientY);
+  };
+  host.addEventListener('contextmenu', onContextMenu);
+
+  // Ctrl+Wheel font zoom.
+  const onWheel = (e: WheelEvent) => {
+    if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.deltaY < 0) options.onZoomDelta(1);
+    else if (e.deltaY > 0) options.onZoomDelta(-1);
+  };
+  host.addEventListener('wheel', onWheel, { passive: false });
+
+  // Multiline paste guard (intercepts Ctrl+Shift+V, Ctrl+V if terminal handles paste, right-click native paste).
+  function handlePasteText(text: string) {
+    if (!text || ended || disposed) return;
+    const lineCount = text.replace(/\r\n/g, '\n').split('\n').length;
+    if (currentSettings.confirmMultilinePaste && lineCount > 1) {
+      options.onConfirmPaste(text, () => {
+        if (!disposed && !ended) {
+          terminal.paste(text);
+          terminal.focus();
+        }
+      });
+    } else {
+      terminal.paste(text);
+    }
+  }
+
+  const onNativePaste = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData('text/plain');
+    if (text === undefined) return;
+    const lineCount = text.replace(/\r\n/g, '\n').split('\n').length;
+    if (currentSettings.confirmMultilinePaste && lineCount > 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      options.onConfirmPaste(text, () => {
+        if (!disposed && !ended) {
+          terminal.paste(text);
+          terminal.focus();
+        }
+      });
+    }
+  };
+  terminal.textarea?.addEventListener('paste', onNativePaste, true);
+
+  terminal.attachCustomKeyEventHandler((event) => {
+    // Allow app-level Ctrl+Shift+F / Ctrl+Shift+P / Ctrl+Shift+T / W / Alt+Arrow shortcuts to bubble.
+    if (event.altKey && !event.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      return false;
+    }
+    if (event.ctrlKey && !event.shiftKey && !event.altKey) {
+      if (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0' || event.key === ',') {
+        return false;
+      }
+    }
+    if (event.ctrlKey && event.shiftKey && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === 'c') {
+        if (event.type === 'keydown' && terminal.hasSelection()) {
+          event.preventDefault();
+          void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {});
+        }
+        return false;
+      }
+      if (key === 'v') {
+        // Chromium's native paste event preserves bracketed-paste & IME; captured above for multiline guard.
+        return false;
+      }
+      if (['f', 'p', 't', 'w', 'z', 'd', 'e', 'o'].includes(key)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   return {
-    focus() { fitView(); terminal.focus(); },
+    focus() {
+      fitView();
+      terminal.focus();
+    },
+    setVisible(visible: boolean) {
+      if (isVisible === visible || disposed) return;
+      isVisible = visible;
+      if (visible) {
+        attachWebgl(options.paneId, terminal);
+        requestAnimationFrame(fitView);
+      } else {
+        detachWebgl(options.paneId);
+      }
+    },
+    updateSettings(next: TerminalSettings) {
+      if (disposed) return;
+      const layoutChanged =
+        next.fontFamily !== currentSettings.fontFamily ||
+        next.fontSize !== currentSettings.fontSize ||
+        next.lineHeight !== currentSettings.lineHeight;
+      currentSettings = next;
+      terminal.options.fontFamily = next.fontFamily;
+      terminal.options.fontSize = next.fontSize;
+      terminal.options.lineHeight = next.lineHeight;
+      terminal.options.cursorStyle = next.cursorStyle;
+      terminal.options.cursorBlink = next.cursorBlink;
+      terminal.options.scrollback = next.scrollback;
+      terminal.options.theme = getThemePreset(next.themeId).theme;
+      if (layoutChanged) fitView();
+    },
+    hasSelection() {
+      return terminal.hasSelection();
+    },
+    copySelection() {
+      if (!terminal.hasSelection()) return;
+      const text = terminal.getSelection();
+      lastCopied = text;
+      void navigator.clipboard.writeText(text).catch(() => {});
+    },
+    async pasteFromClipboard() {
+      try {
+        const text = await navigator.clipboard.readText();
+        handlePasteText(text);
+      } catch {
+        // Clipboard read denied.
+      }
+    },
+    selectAll() {
+      terminal.selectAll();
+    },
+    clearBuffer() {
+      terminal.clear();
+    },
+    findNext(query: string, opts?: ISearchOptions) {
+      if (!query) {
+        searchAddon.clearDecorations();
+        options.onSearchResults({ resultIndex: -1, resultCount: 0 });
+        return false;
+      }
+      return searchAddon.findNext(query, {
+        decorations: {
+          matchBackground: 'rgba(255, 255, 255, 0.16)',
+          matchBorder: 'rgba(255, 255, 255, 0.25)',
+          matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
+          activeMatchBackground: '#2f6feb',
+          activeMatchBorder: '#6ea1ff',
+          activeMatchColorOverviewRuler: '#2f6feb',
+        },
+        ...opts,
+      });
+    },
+    findPrevious(query: string, opts?: ISearchOptions) {
+      if (!query) {
+        searchAddon.clearDecorations();
+        options.onSearchResults({ resultIndex: -1, resultCount: 0 });
+        return false;
+      }
+      return searchAddon.findPrevious(query, {
+        decorations: {
+          matchBackground: 'rgba(255, 255, 255, 0.16)',
+          matchBorder: 'rgba(255, 255, 255, 0.25)',
+          matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
+          activeMatchBackground: '#2f6feb',
+          activeMatchBorder: '#6ea1ff',
+          activeMatchColorOverviewRuler: '#2f6feb',
+        },
+        ...opts,
+      });
+    },
+    clearSearch() {
+      searchAddon.clearDecorations();
+      options.onSearchResults({ resultIndex: -1, resultCount: 0 });
+    },
     dispose() {
       disposed = true;
+      detachWebgl(options.paneId);
       observer.disconnect();
       cancelAnimationFrame(frame);
       window.clearTimeout(ackTimer);
-      if (connected) void invoke('close_pty', { id });
+      window.clearTimeout(copyTimer);
+      host.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onPointerUp);
+      host.removeEventListener('contextmenu', onContextMenu);
+      host.removeEventListener('wheel', onWheel);
+      terminal.textarea?.removeEventListener('paste', onNativePaste, true);
+      titleDisp.dispose();
+      selectionDisp.dispose();
+      searchDisp.dispose();
+      linkProviderDisp.dispose();
+      if (connected) void invoke('close_pty', { id: sessionId });
       terminal.dispose();
     },
   };

@@ -1,18 +1,19 @@
-use crate::shell::Shell;
+use crate::shell;
 use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     sync::{Arc, Condvar, Mutex},
     thread,
 };
 use tauri::{
-    ipc::{Channel, InvokeResponseBody},
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
     State,
 };
 
 const READ_SIZE: usize = 32 * 1024;
 const OUTPUT_LIMIT: usize = 512 * 1024;
+const WRITE_CHUNK: usize = 4096;
 
 #[derive(Default)]
 struct OutputState {
@@ -54,9 +55,63 @@ impl OutputWindow {
     }
 }
 
+#[derive(Default)]
+struct WriteState {
+    queue: VecDeque<Vec<u8>>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct WriteQueue {
+    state: Mutex<WriteState>,
+    ready: Condvar,
+}
+
+impl WriteQueue {
+    fn push(&self, data: Vec<u8>) {
+        if data.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return;
+        }
+        // Ctrl+C cancels queued large-paste chunks so interrupts are never starved.
+        if data == [0x03] {
+            state.queue.clear();
+            state.queue.push_front(data);
+        } else if data.len() > WRITE_CHUNK {
+            for chunk in data.chunks(WRITE_CHUNK) {
+                state.queue.push_back(chunk.to_vec());
+            }
+        } else {
+            state.queue.push_back(data);
+        }
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Option<Vec<u8>> {
+        let mut state = self
+            .ready
+            .wait_while(self.state.lock().unwrap(), |s| !s.closed && s.queue.is_empty())
+            .unwrap();
+        if state.closed && state.queue.is_empty() {
+            return None;
+        }
+        state.queue.pop_front()
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        state.queue.clear();
+        self.ready.notify_all();
+    }
+}
+
 struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    input: WriteQueue,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     output: OutputWindow,
 }
@@ -64,6 +119,7 @@ struct Session {
 impl Session {
     fn stop(&self) {
         self.output.close();
+        self.input.close();
         let _ = self.killer.lock().unwrap().kill();
     }
 }
@@ -123,7 +179,7 @@ fn read_output(
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             Err(e) => return Err(e),
         };
-        // Keep draining during ClosePseudoConsole, even if the tab has gone.
+        // Keep draining during ClosePseudoConsole, even if the pane has gone.
         if session.output.reserve(count)
             && channel
                 .send(InvokeResponseBody::Raw(buffer[..count].to_vec()))
@@ -137,7 +193,8 @@ fn read_output(
 #[tauri::command]
 pub async fn open_pty(
     id: String,
-    shell: Shell,
+    profile_id: String,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     output: Channel<InvokeResponseBody>,
@@ -146,7 +203,15 @@ pub async fn open_pty(
     let terminals = terminals.inner().clone();
     let generation = terminals.0.lock().unwrap().generation;
     tauri::async_runtime::spawn_blocking(move || {
-        start_session(terminals, generation, id, shell, size(cols, rows), output)
+        start_session(
+            terminals,
+            generation,
+            id,
+            &profile_id,
+            cwd.as_deref(),
+            size(cols, rows),
+            output,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -156,24 +221,26 @@ fn start_session(
     terminals: Terminals,
     generation: u64,
     id: String,
-    shell: Shell,
+    profile_id: &str,
+    cwd: Option<&str>,
     initial_size: PtySize,
     output: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let command = shell.command()?;
+    let command = shell::build_command(profile_id, cwd)?;
     let pair = native_pty_system()
         .openpty(initial_size)
         .map_err(|e| format!("Could not open ConPTY: {e}"))?;
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let mut child = pair
         .slave
         .spawn_command(command)
         .map_err(|e| format!("Could not start shell: {e}"))?;
     drop(pair.slave);
+
     let session = Arc::new(Session {
         master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(writer),
+        input: WriteQueue::default(),
         killer: Mutex::new(child.clone_killer()),
         output: OutputWindow::default(),
     });
@@ -185,6 +252,16 @@ fn start_session(
         }
         registry.sessions.insert(id.clone(), session.clone());
     }
+
+    let write_session = session.clone();
+    thread::spawn(move || {
+        while let Some(chunk) = write_session.input.pop() {
+            if writer.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+
     let read_session = session.clone();
     let read_channel = output.clone();
     let pump = thread::spawn(move || {
@@ -194,8 +271,10 @@ fn start_session(
         }
         result
     });
+
     thread::spawn(move || {
         let status = child.wait();
+        session.input.close();
         // Closing the pseudoconsole releases the output pipe. Its reader is still live.
         let master = session.master.lock().unwrap().take();
         drop(master);
@@ -221,22 +300,20 @@ fn start_session(
 }
 
 #[tauri::command]
-pub async fn write_pty(
-    id: String,
-    data: Vec<u8>,
-    terminals: State<'_, Terminals>,
-) -> Result<(), String> {
-    let session = terminals.get(&id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        session
-            .writer
-            .lock()
-            .unwrap()
-            .write_all(&data)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub fn write_pty(request: Request<'_>, terminals: State<'_, Terminals>) -> Result<(), String> {
+    let id = request
+        .headers()
+        .get("x-pty-id")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing x-pty-id header.".to_owned())?;
+    let session = terminals.get(id)?;
+    let bytes = match request.body() {
+        InvokeBody::Raw(raw) => raw.clone(),
+        InvokeBody::Json(val) => serde_json::from_value::<Vec<u8>>(val.clone())
+            .map_err(|e| format!("Invalid write payload: {e}"))?,
+    };
+    session.input.push(bytes);
+    Ok(())
 }
 
 #[tauri::command]

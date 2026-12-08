@@ -2,9 +2,11 @@
 
 mod pty;
 mod shell;
+mod window_fx;
 
 use pty::Terminals;
 use tauri::{webview::PageLoadEvent, Manager, WebviewWindowBuilder};
+use window_fx::WindowMaterial;
 
 fn main() {
     // Launchers can ignore Ctrl+C. Windows passes that flag to each shell we create.
@@ -20,12 +22,20 @@ fn main() {
                     window = window.data_directory(path);
                 }
             }
-            window.build()?;
+            let built = window.build()?;
+            window_fx::apply_material(&built, WindowMaterial::Acrylic);
             Ok(())
         })
-        .on_page_load(|view, payload| {
-            if matches!(payload.event(), PageLoadEvent::Started) {
+        .on_page_load(|view, payload| match payload.event() {
+            PageLoadEvent::Started => {
                 view.state::<Terminals>().close_all();
+            }
+            PageLoadEvent::Finished => {
+                let win = view.window();
+                if !win.is_visible().unwrap_or(true) {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -35,6 +45,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             shell::desktop_info,
+            shell::open_external,
+            window_fx::set_window_material,
             pty::open_pty,
             pty::write_pty,
             pty::resize_pty,

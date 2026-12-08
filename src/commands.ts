@@ -1,0 +1,227 @@
+export type CommandCategory = 'Tab' | 'Pane' | 'Edit' | 'View' | 'App';
+
+export type CommandDef = {
+  id: string;
+  label: string;
+  category: CommandCategory;
+  shortcut?: string;
+  keywords?: string;
+  disabled?: boolean;
+  run: () => void;
+};
+
+export type CommandActions = {
+  newTab: () => void;
+  closeTab: () => void;
+  nextTab: () => void;
+  prevTab: () => void;
+  splitVertical: () => void;
+  splitHorizontal: () => void;
+  duplicatePane: () => void;
+  toggleMaximizePane: () => void;
+  closePane: () => void;
+  focusLeft: () => void;
+  focusRight: () => void;
+  focusUp: () => void;
+  focusDown: () => void;
+  copy: () => void;
+  paste: () => void;
+  selectAll: () => void;
+  find: () => void;
+  clearBuffer: () => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  zoomReset: () => void;
+  openSettings: () => void;
+  openAbout: () => void;
+  closeWindow: () => void;
+  canSplitOrClosePane: boolean;
+  isMaximizedPane: boolean;
+  hasMultiplePanes: boolean;
+  hasMultipleTabs: boolean;
+};
+
+export function buildCommands(actions: CommandActions): CommandDef[] {
+  return [
+    {
+      id: 'tab.new',
+      label: 'New Tab',
+      category: 'Tab',
+      shortcut: 'Ctrl+Shift+T',
+      keywords: 'open create terminal',
+      run: actions.newTab,
+    },
+    {
+      id: 'tab.close',
+      label: 'Close Tab',
+      category: 'Tab',
+      shortcut: 'Ctrl+Shift+W',
+      run: actions.closeTab,
+    },
+    {
+      id: 'tab.next',
+      label: 'Next Tab',
+      category: 'Tab',
+      shortcut: 'Ctrl+Tab',
+      disabled: !actions.hasMultipleTabs,
+      run: actions.nextTab,
+    },
+    {
+      id: 'tab.prev',
+      label: 'Previous Tab',
+      category: 'Tab',
+      shortcut: 'Ctrl+Shift+Tab',
+      disabled: !actions.hasMultipleTabs,
+      run: actions.prevTab,
+    },
+    {
+      id: 'pane.splitVertical',
+      label: 'Split Pane Vertically',
+      category: 'Pane',
+      shortcut: 'Ctrl+Shift+E',
+      keywords: 'left right side by side',
+      run: actions.splitVertical,
+    },
+    {
+      id: 'pane.splitHorizontal',
+      label: 'Split Pane Horizontally',
+      category: 'Pane',
+      shortcut: 'Ctrl+Shift+O',
+      keywords: 'top bottom stack',
+      run: actions.splitHorizontal,
+    },
+    {
+      id: 'pane.duplicate',
+      label: 'Duplicate Pane (Same Directory)',
+      category: 'Pane',
+      shortcut: 'Ctrl+Shift+D',
+      keywords: 'clone cwd directory',
+      run: actions.duplicatePane,
+    },
+    {
+      id: 'pane.maximize',
+      label: actions.isMaximizedPane ? 'Restore Pane Size' : 'Maximize Pane',
+      category: 'Pane',
+      shortcut: 'Ctrl+Shift+Z',
+      disabled: !actions.hasMultiplePanes && !actions.isMaximizedPane,
+      run: actions.toggleMaximizePane,
+    },
+    {
+      id: 'pane.close',
+      label: 'Close Pane',
+      category: 'Pane',
+      disabled: !actions.canSplitOrClosePane,
+      run: actions.closePane,
+    },
+    {
+      id: 'pane.focusLeft',
+      label: 'Focus Pane Left',
+      category: 'Pane',
+      shortcut: 'Alt+Left',
+      disabled: !actions.hasMultiplePanes,
+      run: actions.focusLeft,
+    },
+    {
+      id: 'pane.focusRight',
+      label: 'Focus Pane Right',
+      category: 'Pane',
+      shortcut: 'Alt+Right',
+      disabled: !actions.hasMultiplePanes,
+      run: actions.focusRight,
+    },
+    {
+      id: 'pane.focusUp',
+      label: 'Focus Pane Up',
+      category: 'Pane',
+      shortcut: 'Alt+Up',
+      disabled: !actions.hasMultiplePanes,
+      run: actions.focusUp,
+    },
+    {
+      id: 'pane.focusDown',
+      label: 'Focus Pane Down',
+      category: 'Pane',
+      shortcut: 'Alt+Down',
+      disabled: !actions.hasMultiplePanes,
+      run: actions.focusDown,
+    },
+    {
+      id: 'edit.copy',
+      label: 'Copy Selection',
+      category: 'Edit',
+      shortcut: 'Ctrl+Shift+C',
+      run: actions.copy,
+    },
+    {
+      id: 'edit.paste',
+      label: 'Paste',
+      category: 'Edit',
+      shortcut: 'Ctrl+Shift+V',
+      run: actions.paste,
+    },
+    {
+      id: 'edit.selectAll',
+      label: 'Select All',
+      category: 'Edit',
+      run: actions.selectAll,
+    },
+    {
+      id: 'edit.find',
+      label: 'Find in Terminal…',
+      category: 'Edit',
+      shortcut: 'Ctrl+Shift+F',
+      keywords: 'search grep',
+      run: actions.find,
+    },
+    {
+      id: 'edit.clear',
+      label: 'Clear Terminal Buffer',
+      category: 'Edit',
+      keywords: 'cls reset scrollback',
+      run: actions.clearBuffer,
+    },
+    {
+      id: 'view.zoomIn',
+      label: 'Increase Font Size',
+      category: 'View',
+      shortcut: 'Ctrl+=',
+      run: actions.zoomIn,
+    },
+    {
+      id: 'view.zoomOut',
+      label: 'Decrease Font Size',
+      category: 'View',
+      shortcut: 'Ctrl+-',
+      run: actions.zoomOut,
+    },
+    {
+      id: 'view.zoomReset',
+      label: 'Reset Font Size',
+      category: 'View',
+      shortcut: 'Ctrl+0',
+      run: actions.zoomReset,
+    },
+    {
+      id: 'app.settings',
+      label: 'Settings…',
+      category: 'App',
+      shortcut: 'Ctrl+,',
+      keywords: 'preferences theme font shell',
+      run: actions.openSettings,
+    },
+    {
+      id: 'app.about',
+      label: 'About CoTerm',
+      category: 'App',
+      shortcut: 'F1',
+      run: actions.openAbout,
+    },
+    {
+      id: 'app.closeWindow',
+      label: 'Close Window',
+      category: 'App',
+      shortcut: 'Alt+F4',
+      run: actions.closeWindow,
+    },
+  ];
+}

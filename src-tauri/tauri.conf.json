@@ -23,7 +23,8 @@
         "decorations": false,
         "resizable": true,
         "shadow": true,
-        "backgroundColor": "#121314",
+        "transparent": true,
+        "visible": false,
         "theme": "Dark"
       }
     ],
