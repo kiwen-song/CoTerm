@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsStr,
     os::windows::{ffi::OsStrExt, process::CommandExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -340,6 +340,188 @@ fn strip_line_suffix(raw: &str) -> &str {
     s
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListing {
+    pub base_dir: String,
+    pub parent_dir: Option<String>,
+    pub entries: Vec<DirEntryInfo>,
+}
+
+fn resolve_base_dir(cwd: Option<&str>) -> PathBuf {
+    if let Some(raw) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    starting_directory()
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(starting_directory);
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let home = env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(starting_directory);
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn is_drive_only(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+pub fn list_directory_impl(
+    cwd: Option<&str>,
+    query: Option<&str>,
+    dirs_only: bool,
+) -> Result<DirectoryListing, String> {
+    let fallback_base = resolve_base_dir(cwd);
+    let raw_query = query.unwrap_or("").trim();
+
+    let (target_dir, prefix) = if raw_query.is_empty() || raw_query == "." {
+        (fallback_base, String::new())
+    } else if raw_query == "~" {
+        (expand_home("~"), String::new())
+    } else if raw_query == ".." {
+        (normalize_lexical(&fallback_base.join("..")), String::new())
+    } else if is_drive_only(raw_query) {
+        (PathBuf::from(format!("{raw_query}\\")), String::new())
+    } else {
+        let normalized = raw_query.replace('/', "\\");
+        let expanded = expand_home(&normalized);
+        let ends_with_sep = normalized.ends_with('\\');
+        if ends_with_sep {
+            let dir = if expanded.is_absolute() {
+                expanded
+            } else {
+                fallback_base.join(&expanded)
+            };
+            (normalize_lexical(&dir), String::new())
+        } else if normalized.contains('\\') {
+            let full = if expanded.is_absolute() {
+                expanded
+            } else {
+                fallback_base.join(&expanded)
+            };
+            if normalized.ends_with("\\..") || normalized.ends_with("\\.") {
+                (normalize_lexical(&full), String::new())
+            } else {
+                let parent = full
+                    .parent()
+                    .map(normalize_lexical)
+                    .unwrap_or_else(|| fallback_base.clone());
+                let name = full
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (parent, name)
+            }
+        } else {
+            (fallback_base, raw_query.to_owned())
+        }
+    };
+
+    if !target_dir.is_dir() {
+        return Ok(DirectoryListing {
+            base_dir: target_dir.to_string_lossy().into_owned(),
+            parent_dir: target_dir.parent().map(|p| p.to_string_lossy().into_owned()),
+            entries: Vec::new(),
+        });
+    }
+
+    let prefix_lower = prefix.to_lowercase();
+    let mut entries = Vec::new();
+    let read_dir = std::fs::read_dir(&target_dir).map_err(|e| e.to_string())?;
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if !prefix_lower.is_empty() && !name.to_lowercase().contains(&prefix_lower) {
+            continue;
+        }
+        let path = item.path();
+        let is_dir = item
+            .file_type()
+            .map(|ft| {
+                if ft.is_dir() {
+                    true
+                } else if ft.is_symlink() || !ft.is_file() {
+                    path.is_dir()
+                } else {
+                    false
+                }
+            })
+            .unwrap_or_else(|_| path.is_dir());
+        if dirs_only && !is_dir {
+            continue;
+        }
+        entries.push(DirEntryInfo {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            is_dir,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries.truncate(150);
+
+    Ok(DirectoryListing {
+        base_dir: target_dir.to_string_lossy().into_owned(),
+        parent_dir: target_dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        entries,
+    })
+}
+
+#[tauri::command]
+pub fn list_directory(
+    cwd: Option<String>,
+    query: Option<String>,
+    dirs_only: bool,
+) -> Result<DirectoryListing, String> {
+    list_directory_impl(cwd.as_deref(), query.as_deref(), dirs_only)
+}
+
 #[tauri::command]
 pub fn open_external(target: String, cwd: Option<String>) -> Result<(), String> {
     let trimmed = target.trim();
@@ -414,5 +596,61 @@ mod tests {
         let profiles = discover_profiles();
         assert!(!profiles.is_empty());
         assert!(profiles.iter().any(|p| p.kind == ProfileKind::Cmd));
+    }
+
+    #[test]
+    fn lists_directory_entries_and_filters_dirs() {
+        let root = std::env::temp_dir().join(format!("coterm-dir-test-{}", std::process::id()));
+        let sub = root.join("sub_alpha");
+        let unicode_sub = root.join("ÜberFolder");
+        let file = root.join("note.txt");
+        let junction = root.join("link_alpha");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&unicode_sub).unwrap();
+        std::fs::write(&file, "hi").unwrap();
+
+        let status = Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                sub.to_str().unwrap(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let all = list_directory_impl(Some(root.to_str().unwrap()), None, false).unwrap();
+        assert_eq!(all.entries.len(), 4);
+        assert!(all.entries.iter().any(|e| e.name == "link_alpha" && e.is_dir));
+
+        let dirs = list_directory_impl(Some(root.to_str().unwrap()), Some("alpha"), true).unwrap();
+        assert_eq!(dirs.entries.len(), 2);
+        assert!(dirs.entries.iter().any(|e| e.name == "sub_alpha" && e.is_dir));
+        assert!(dirs.entries.iter().any(|e| e.name == "link_alpha" && e.is_dir));
+
+        let unicode = list_directory_impl(Some(root.to_str().unwrap()), Some("über"), true).unwrap();
+        assert_eq!(unicode.entries.len(), 1);
+        assert_eq!(unicode.entries[0].name, "ÜberFolder");
+
+        let parent = list_directory_impl(Some(sub.to_str().unwrap()), Some(".."), true).unwrap();
+        assert_eq!(PathBuf::from(&parent.base_dir), root);
+        assert!(parent.entries.iter().any(|e| e.name == "sub_alpha"));
+
+        let rel_parent = list_directory_impl(Some(root.to_str().unwrap()), Some("sub_alpha\\.."), true).unwrap();
+        assert_eq!(PathBuf::from(&rel_parent.base_dir), root);
+        assert!(rel_parent.entries.iter().any(|e| e.name == "sub_alpha"));
+
+        let home = list_directory_impl(Some(root.to_str().unwrap()), Some("~"), true).unwrap();
+        assert_eq!(PathBuf::from(&home.base_dir), expand_home("~"));
+
+        let drive = list_directory_impl(Some(root.to_str().unwrap()), Some("C:"), true).unwrap();
+        assert_eq!(drive.base_dir, "C:\\");
+        assert!(!drive.entries.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

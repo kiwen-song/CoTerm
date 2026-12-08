@@ -2260,3 +2260,41 @@ dialog[data-state="closing"]::backdrop {
   font-size: 12.5px;
   color: var(--muted);
 }
+
+.nav-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+
+.nav-row-wrap.selected,
+.nav-row-wrap:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.nav-row-wrap .activity-row:hover,
+.nav-row-wrap .activity-row.selected {
+  background: transparent;
+}
+
+.nav-glyph {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+}
+
+.nav-remove-fav {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  opacity: 0.45;
+}
+
+.nav-row-wrap:hover .nav-remove-fav,
+.nav-remove-fav:focus-visible {
+  opacity: 1;
+}

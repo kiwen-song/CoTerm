@@ -48,6 +48,7 @@ export type AppConfig = {
   defaultProfileId: string;
   appearance: Appearance;
   terminal: TerminalSettings;
+  favorites: string[];
 };
 
 export type PaneState = {
@@ -336,6 +337,9 @@ export function readConfig(): AppConfig {
           confirmMultilinePaste: raw.terminal?.confirmMultilinePaste ?? true,
           themeId,
         },
+        favorites: Array.isArray(raw.favorites)
+          ? raw.favorites.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+          : [],
       };
     }
 
@@ -355,6 +359,7 @@ export function readConfig(): AppConfig {
         animations: legacyApp.animations ?? true,
       },
       terminal: { ...defaultTerminalSettings },
+      favorites: [],
     };
   } catch {
     return {
@@ -362,6 +367,7 @@ export function readConfig(): AppConfig {
       defaultProfileId: 'pwsh',
       appearance: { ...defaultAppearance },
       terminal: { ...defaultTerminalSettings },
+      favorites: [],
     };
   }
 }
@@ -417,4 +423,12 @@ export function panePath(pane: PaneState, desktop?: DesktopInfo): string {
   if (pane.cwd) return pane.cwd;
   const profile = resolveProfile(pane.profileId, desktop);
   return profile.kind === 'wsl' ? profile.detail : desktop?.cwd ?? '';
+}
+
+export function windowsPathToWsl(path: string): string {
+  const drive = /^([A-Za-z]):(?:[\\/](.*))?$/.exec(path.trim());
+  if (!drive) return path;
+  const letter = drive[1].toLowerCase();
+  const rest = (drive[2] ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+  return rest ? `/mnt/${letter}/${rest}` : `/mnt/${letter}`;
 }

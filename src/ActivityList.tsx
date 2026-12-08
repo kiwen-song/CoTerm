@@ -7,7 +7,7 @@ import {
   toActivityGroup,
   type ActivityGroup,
 } from './activity';
-import { collectPaneIds } from './layout';
+import { collectTabPaneIds } from './layout';
 import { paneLabel, panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 
 export type ActivityItem = {
@@ -49,7 +49,7 @@ export function useGroupedActivity(
 
     for (const tab of tabs) {
       if (closingTabs.has(tab.id)) continue;
-      const paneIds = collectPaneIds(tab.root);
+      const paneIds = collectTabPaneIds(tab);
       paneIds.forEach((paneId, paneIndex) => {
         const pane = panes[paneId];
         if (!pane) return;

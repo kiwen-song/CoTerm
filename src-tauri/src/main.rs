@@ -50,6 +50,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             shell::desktop_info,
+            shell::list_directory,
             shell::open_external,
             window_fx::set_window_material,
             pty::open_pty,

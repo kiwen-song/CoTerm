@@ -25,14 +25,18 @@ import {
   applyAppearanceAttrs,
   availableProfiles,
   paneLabel,
+  panePath,
   readConfig,
+  resolveProfile,
   saveConfig,
   tabLabel,
+  windowsPathToWsl,
   type Appearance,
   type DesktopInfo,
   type FloatingPaneState,
   type TerminalSettings,
 } from './model';
+import { NavigationModal, type NavModalKind } from './NavigationModal';
 import { MovePaneModal, RenamePaneDialog } from './PaneDialogs';
 import { PasteConfirmDialog } from './PasteConfirmDialog';
 import { SplitView } from './SplitView';
@@ -61,6 +65,30 @@ type PaletteState = { closing: boolean };
 type PastePromptState = { text: string; accept: () => void; closing: boolean };
 
 type TerminalProcesses = { id: string; alive: boolean; processes: string[] };
+
+type NavHistoryEntry = { tabId: string; paneId: string };
+
+function compactNavHistory(
+  stack: NavHistoryEntry[],
+  index: number,
+  ws: WorkspaceState,
+  closing: ReadonlySet<string>,
+): { stack: NavHistoryEntry[]; index: number } {
+  const next: NavHistoryEntry[] = [];
+  let nextIndex = -1;
+  for (let i = 0; i < stack.length; i += 1) {
+    const entry = stack[i];
+    const tab = ws.tabs.find((t) => t.id === entry.tabId && !closing.has(t.id));
+    if (!tab || !collectTabPaneIds(tab).includes(entry.paneId) || !ws.panes[entry.paneId]) continue;
+    const prev = next[next.length - 1];
+    if (!prev || prev.tabId !== entry.tabId || prev.paneId !== entry.paneId) {
+      next.push(entry);
+    }
+    if (i <= index) nextIndex = next.length - 1;
+  }
+  if (next.length && nextIndex < 0) nextIndex = 0;
+  return { stack: next, index: nextIndex };
+}
 
 function reducedMotion(appearance: Appearance) {
   return !appearance.animations || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -93,18 +121,29 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarMode, setSidebarMode] = useState<'tabs' | 'activity'>('tabs');
   const [activityModal, setActivityModal] = useState<PaletteState>();
+  const [navModal, setNavModal] = useState<{ kind: NavModalKind; closing: boolean }>();
+  const [navHistoryState, setNavHistoryState] = useState<{ canBack: boolean; canForward: boolean }>({
+    canBack: false,
+    canForward: false,
+  });
   const [processesByPane, setProcessesByPane] = useState<Record<string, string[]>>({});
   const closeRequest = useRef(false);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const closingTabsRef = useRef(closingTabs);
   closingTabsRef.current = closingTabs;
+  const navHistory = useRef<{ stack: { tabId: string; paneId: string }[]; index: number; jumping: boolean }>({
+    stack: [],
+    index: -1,
+    jumping: false,
+  });
 
   const controllers = useRef<Map<string, TerminalController>>(new Map());
   const menuTimer = useRef<number | undefined>(undefined);
   const dialogTimer = useRef<number | undefined>(undefined);
   const paletteTimer = useRef<number | undefined>(undefined);
   const activityTimer = useRef<number | undefined>(undefined);
+  const navTimer = useRef<number | undefined>(undefined);
   const movePaneTimer = useRef<number | undefined>(undefined);
   const pasteTimer = useRef<number | undefined>(undefined);
   const tabTimers = useRef<Map<string, number>>(new Map());
@@ -141,7 +180,7 @@ export default function App() {
     const ids: string[] = [];
     for (const tab of tabs) {
       if (closingTabs.has(tab.id)) continue;
-      for (const paneId of collectPaneIds(tab.root)) {
+      for (const paneId of collectTabPaneIds(tab)) {
         const pane = panes[paneId];
         if (pane && !pane.exited && pane.activity.status !== 'exited') ids.push(paneId);
       }
@@ -187,6 +226,30 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [livePaneKey, activityModal, sidebarOpen, sidebarMode]);
+
+  useEffect(() => {
+    if (!activeTab || !activePaneId || closingTabs.has(activeTab.id)) return;
+    const h = navHistory.current;
+    const compacted = compactNavHistory(h.stack, h.index, workspaceRef.current, closingTabs);
+    h.stack = compacted.stack;
+    h.index = compacted.index;
+    if (h.jumping) {
+      h.jumping = false;
+      setNavHistoryState({ canBack: h.index > 0, canForward: h.index < h.stack.length - 1 });
+      return;
+    }
+    const top = h.stack[h.index];
+    if (top && top.tabId === activeTab.id && top.paneId === activePaneId) {
+      setNavHistoryState({ canBack: h.index > 0, canForward: h.index < h.stack.length - 1 });
+      return;
+    }
+    const nextStack = h.stack.slice(0, h.index + 1);
+    nextStack.push({ tabId: activeTab.id, paneId: activePaneId });
+    if (nextStack.length > 50) nextStack.shift();
+    h.stack = nextStack;
+    h.index = nextStack.length - 1;
+    setNavHistoryState({ canBack: h.index > 0, canForward: false });
+  }, [activeTab?.id, activePaneId, tabs, panes, closingTabs]);
 
   useEffect(() => {
     if (renameTabId && !tabs.some((tab) => tab.id === renameTabId)) setRenameTabId(undefined);
@@ -250,6 +313,7 @@ export default function App() {
       window.clearTimeout(dialogTimer.current);
       window.clearTimeout(paletteTimer.current);
       window.clearTimeout(activityTimer.current);
+      window.clearTimeout(navTimer.current);
       window.clearTimeout(movePaneTimer.current);
       window.clearTimeout(pasteTimer.current);
       timers.forEach((id) => window.clearTimeout(id));
@@ -369,6 +433,19 @@ export default function App() {
     });
   }, [config.appearance]);
 
+  const dismissNavModal = useCallback(() => {
+    setNavModal((prev) => {
+      if (!prev || prev.closing) return prev;
+      if (reducedMotion(config.appearance)) return undefined;
+      window.clearTimeout(navTimer.current);
+      navTimer.current = window.setTimeout(() => {
+        navTimer.current = undefined;
+        setNavModal(undefined);
+      }, 135);
+      return { ...prev, closing: true };
+    });
+  }, [config.appearance]);
+
   const dismissPastePrompt = useCallback(
     (confirm: boolean) => {
       setPastePrompt((prev) => {
@@ -473,6 +550,7 @@ export default function App() {
     setRenameTabId(undefined);
     setRenamePaneId(undefined);
     setMovePaneTarget(undefined);
+    setNavModal(undefined);
     setDialog(undefined);
     setPalette(undefined);
     setActivityModal(undefined);
@@ -480,11 +558,12 @@ export default function App() {
     window.clearTimeout(dialogTimer.current);
     window.clearTimeout(paletteTimer.current);
     window.clearTimeout(activityTimer.current);
+    window.clearTimeout(navTimer.current);
     window.clearTimeout(movePaneTimer.current);
     window.clearTimeout(pasteTimer.current);
     const current = workspaceRef.current;
     const ids = paneIdsForClose(current, intent).filter((id) => {
-      const tab = current.tabs.find((tab) => collectPaneIds(tab.root).includes(id));
+      const tab = current.tabs.find((tab) => collectTabPaneIds(tab).includes(id));
       if (tab && closingTabsRef.current.has(tab.id)) return false;
       const controller = controllers.current.get(id);
       return controller && controller.closeState() !== 'exited';
@@ -506,7 +585,7 @@ export default function App() {
       const info = processInfo.get(id);
       if (!controller || state === 'exited' || info?.alive === false) continue;
       if (!inspectionFailed && !info?.processes.length && state === 'idle') continue;
-      const tab = current.tabs.find((tab) => collectPaneIds(tab.root).includes(id));
+      const tab = current.tabs.find((tab) => collectTabPaneIds(tab).includes(id));
       tasks.push({
         paneId: id,
         label: tab ? tabLabel(tab, current.panes, desktop) : 'Terminal',
@@ -665,8 +744,9 @@ export default function App() {
       ...prev,
       tabs: prev.tabs.map((t) => {
         if (t.id !== tabId) return t;
-        const paneCount = collectPaneIds(t.root).length;
-        if (paneCount <= 1 && !t.maximizedPaneId) return t;
+        const tiledIds = collectPaneIds(t.root);
+        if (!tiledIds.includes(paneId)) return t;
+        if (tiledIds.length <= 1 && !t.maximizedPaneId) return t;
         return {
           ...t,
           maximizedPaneId: t.maximizedPaneId === paneId ? undefined : paneId,
@@ -755,6 +835,9 @@ export default function App() {
                   ...t,
                   activePaneId: paneId,
                   maximizedPaneId: t.maximizedPaneId && t.maximizedPaneId !== paneId ? undefined : t.maximizedPaneId,
+                  floatingPanes: t.floatingPanes?.some((f) => f.paneId === paneId && f.minimized)
+                    ? t.floatingPanes.map((f) => (f.paneId === paneId ? { ...f, minimized: false } : f))
+                    : t.floatingPanes,
                 }
               : t,
           ),
@@ -764,6 +847,94 @@ export default function App() {
     },
     [dismissMenu],
   );
+
+  const openNavModal = useCallback(
+    (kind: NavModalKind) => {
+      clearMenuImmediate();
+      window.clearTimeout(navTimer.current);
+      navTimer.current = undefined;
+      setNavModal({ kind, closing: false });
+    },
+    [clearMenuImmediate],
+  );
+
+  const navigateHistory = useCallback(
+    (delta: -1 | 1) => {
+      const h = navHistory.current;
+      const ws = workspaceRef.current;
+      const compacted = compactNavHistory(h.stack, h.index, ws, closingTabsRef.current);
+      h.stack = compacted.stack;
+      h.index = compacted.index;
+      const currentTab = ws.tabs.find((t) => t.id === ws.active && !closingTabsRef.current.has(t.id));
+      const currentPaneId = currentTab?.activePaneId;
+      let idx = h.index + delta;
+      while (idx >= 0 && idx < h.stack.length) {
+        const entry = h.stack[idx];
+        if (entry.tabId === currentTab?.id && entry.paneId === currentPaneId) {
+          idx += delta;
+          continue;
+        }
+        h.index = idx;
+        h.jumping = true;
+        jumpToPane(entry.tabId, entry.paneId);
+        setNavHistoryState({ canBack: idx > 0, canForward: idx < h.stack.length - 1 });
+        return;
+      }
+      setNavHistoryState({ canBack: h.index > 0, canForward: h.index < h.stack.length - 1 });
+    },
+    [jumpToPane],
+  );
+
+  const changeActivePaneDirectory = useCallback(
+    (targetPath: string) => {
+      if (!activePaneId || !targetPath) return;
+      const pane = workspaceRef.current.panes[activePaneId];
+      const ctrl = controllers.current.get(activePaneId);
+      if (!pane || !ctrl) return;
+      const kind = resolveProfile(pane.profileId, desktop).kind;
+      const cmd =
+        kind === 'powershell'
+          ? `Set-Location -LiteralPath '${targetPath.replace(/'/g, "''")}'\r`
+          : kind === 'cmd'
+            ? `cd /d "${targetPath}"\r`
+            : kind === 'wsl'
+              ? `cd '${windowsPathToWsl(targetPath).replace(/'/g, "'\\''")}'\r`
+              : `cd '${targetPath.replace(/'/g, "'\\''")}'\r`;
+      ctrl.sendText(cmd);
+    },
+    [activePaneId, desktop],
+  );
+
+  const insertPathInActivePane = useCallback(
+    (pathText: string) => {
+      if (!activePaneId) return;
+      controllers.current.get(activePaneId)?.insertText(pathText);
+    },
+    [activePaneId],
+  );
+
+  const currentFolder = activePaneId && panes[activePaneId] ? panePath(panes[activePaneId], desktop) : undefined;
+  const isCurrentFolderFavorite = Boolean(
+    currentFolder && config.favorites.some((f) => f.toLowerCase() === currentFolder.toLowerCase()),
+  );
+
+  const toggleFavoriteFolder = useCallback(() => {
+    if (!currentFolder) return;
+    setConfig((prev) => {
+      const exists = prev.favorites.some((f) => f.toLowerCase() === currentFolder.toLowerCase());
+      const favorites = exists
+        ? prev.favorites.filter((f) => f.toLowerCase() !== currentFolder.toLowerCase())
+        : [...prev.favorites, currentFolder];
+      return { ...prev, favorites };
+    });
+  }, [currentFolder]);
+
+  const removeFavorite = useCallback((path: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      favorites: prev.favorites.filter((f) => f.toLowerCase() !== path.toLowerCase()),
+    }));
+  }, []);
 
   const openActivityModal = useCallback(() => {
     clearMenuImmediate();
@@ -887,6 +1058,18 @@ export default function App() {
         movePaneRight: () => movePaneDirection('right'),
         movePaneUp: () => movePaneDirection('up'),
         movePaneDown: () => movePaneDirection('down'),
+        goToAnything: () => openNavModal('goto'),
+        goToTab: () => openNavModal('tabs'),
+        goToFolder: () => openNavModal('folder'),
+        insertPath: () => openNavModal('insert'),
+        goToFavorite: () => openNavModal('favorites'),
+        toggleFavoriteFolder,
+        navigateBack: () => navigateHistory(-1),
+        navigateForward: () => navigateHistory(1),
+        canNavigateBack: navHistoryState.canBack,
+        canNavigateForward: navHistoryState.canForward,
+        hasCurrentFolder: Boolean(currentFolder),
+        isCurrentFolderFavorite,
         copy: () => activePaneId && controllers.current.get(activePaneId)?.copySelection(),
         paste: () => activePaneId && void controllers.current.get(activePaneId)?.pasteFromClipboard(),
         selectAll: () => activePaneId && controllers.current.get(activePaneId)?.selectAll(),
@@ -907,7 +1090,7 @@ export default function App() {
         openAbout: () => showDialog('about'),
         closeWindow,
         canSplitOrClosePane: Boolean(activeTab && activePaneId),
-        isMaximizedPane: Boolean(activeTab?.maximizedPaneId),
+        isMaximizedPane: Boolean(activeTab?.maximizedPaneId && activeTiledPaneIds.includes(activeTab.maximizedPaneId)),
         isFloatingPane: Boolean(activeFloatingPane),
         canFloatPane: Boolean(activeFloatingPane) || activeTiledPaneIds.length > 1,
         hasFloatingPanes: Boolean(activeTab?.floatingPanes?.some((f) => !f.minimized)),
@@ -942,6 +1125,13 @@ export default function App() {
       closeOtherPanes,
       movePaneFocus,
       movePaneDirection,
+      openNavModal,
+      toggleFavoriteFolder,
+      navigateHistory,
+      navHistoryState.canBack,
+      navHistoryState.canForward,
+      currentFolder,
+      isCurrentFolderFavorite,
       zoomDelta,
       showActivity,
       openActivityModal,
@@ -965,6 +1155,7 @@ export default function App() {
         (dialog && !dialog.closing) ||
         (palette && !palette.closing) ||
         (activityModal && !activityModal.closing) ||
+        (navModal && !navModal.closing) ||
         (movePaneTarget && !movePaneTarget.closing) ||
         (pastePrompt && !pastePrompt.closing)
       ) {
@@ -979,6 +1170,8 @@ export default function App() {
         else if (e.shiftKey && e.key === 'ArrowRight') byId.get('pane.moveRight')?.run();
         else if (e.shiftKey && e.key === 'ArrowUp') byId.get('pane.moveUp')?.run();
         else if (e.shiftKey && e.key === 'ArrowDown') byId.get('pane.moveDown')?.run();
+        else if (e.shiftKey && (e.key === '[' || e.key === '{' || e.code === 'BracketLeft')) byId.get('nav.back')?.run();
+        else if (e.shiftKey && (e.key === ']' || e.key === '}' || e.code === 'BracketRight')) byId.get('nav.forward')?.run();
         else return;
         e.preventDefault();
         e.stopPropagation();
@@ -995,6 +1188,8 @@ export default function App() {
         else if (key === 'd') byId.get('pane.duplicate')?.run();
         else if (key === 'z') byId.get('pane.maximize')?.run();
         else if (key === 'f') byId.get('edit.find')?.run();
+        else if (key === 'g') byId.get('nav.goToFolder')?.run();
+        else if (key === 'i') byId.get('nav.insertPath')?.run();
         else if (key === 'a') byId.get('edit.selectAll')?.run();
         else if (key === 'p') openPalette();
         else if (e.key === 'Tab') byId.get('tab.prev')?.run();
@@ -1004,6 +1199,8 @@ export default function App() {
         else if (key === ',') byId.get('app.settings')?.run();
         else if (key === '.') byId.get('view.activity')?.run();
         else if (key === '/') byId.get('view.sidebar')?.run();
+        else if (key === 'p') byId.get('nav.goToAnything')?.run();
+        else if (key === 'g') byId.get('nav.goToFavorite')?.run();
         else if (key === '=' || key === '+') byId.get('view.zoomIn')?.run();
         else if (key === '-') byId.get('view.zoomOut')?.run();
         else if (key === '0') byId.get('view.zoomReset')?.run();
@@ -1025,7 +1222,7 @@ export default function App() {
     }
     window.addEventListener('keydown', shortcut, true);
     return () => window.removeEventListener('keydown', shortcut, true);
-  }, [dialog, palette, activityModal, movePaneTarget, pastePrompt, renameTabId, renamePaneId, closePrompt, closeChecking, byId, openPalette]);
+  }, [dialog, palette, activityModal, navModal, movePaneTarget, pastePrompt, renameTabId, renamePaneId, closePrompt, closeChecking, byId, openPalette]);
 
   const activeMenuPosition = menu && !menu.closing ? menu.position : undefined;
   const anyModalOpen = Boolean(
@@ -1034,12 +1231,13 @@ export default function App() {
       renamePaneId ||
       closePrompt ||
       closeChecking ||
-      activeMenuPosition ||
-      (dialog && !dialog.closing) ||
-      (palette && !palette.closing) ||
-      (activityModal && !activityModal.closing) ||
-      (movePaneTarget && !movePaneTarget.closing) ||
-      (pastePrompt && !pastePrompt.closing),
+      menu ||
+      dialog ||
+      palette ||
+      activityModal ||
+      navModal ||
+      movePaneTarget ||
+      pastePrompt,
   );
   const profiles = availableProfiles(desktop);
   const menuTabIndex = liveTabs.findIndex((tab) => tab.id === tabMenu?.tabId);
@@ -1227,6 +1425,27 @@ export default function App() {
           closing={activityModal.closing}
           onJump={jumpToPane}
           onClose={dismissActivityModal}
+        />
+      )}
+      {navModal && activeTab && (
+        <NavigationModal
+          kind={navModal.kind}
+          closing={navModal.closing}
+          tabs={tabs}
+          panes={panes}
+          activeTabId={activeTab.id}
+          activePaneId={activePaneId}
+          closingTabs={closingTabs}
+          currentCwd={currentFolder}
+          shellKind={activePaneId && panes[activePaneId] ? resolveProfile(panes[activePaneId].profileId, desktop).kind : undefined}
+          favorites={config.favorites}
+          processesByPane={processesByPane}
+          desktop={desktop}
+          onJumpPane={jumpToPane}
+          onChangeDirectory={changeActivePaneDirectory}
+          onInsertPath={insertPathInActivePane}
+          onRemoveFavorite={removeFavorite}
+          onClose={dismissNavModal}
         />
       )}
       {pastePrompt && (

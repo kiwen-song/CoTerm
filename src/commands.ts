@@ -45,6 +45,18 @@ export type CommandActions = {
   movePaneRight: () => void;
   movePaneUp: () => void;
   movePaneDown: () => void;
+  goToAnything: () => void;
+  goToTab: () => void;
+  goToFolder: () => void;
+  insertPath: () => void;
+  goToFavorite: () => void;
+  toggleFavoriteFolder: () => void;
+  navigateBack: () => void;
+  navigateForward: () => void;
+  canNavigateBack: boolean;
+  canNavigateForward: boolean;
+  hasCurrentFolder: boolean;
+  isCurrentFolderFavorite: boolean;
   copy: () => void;
   paste: () => void;
   selectAll: () => void;
@@ -151,7 +163,7 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       label: actions.isMaximizedPane ? 'Restore Pane Size' : 'Maximize Pane',
       category: 'Pane',
       shortcut: 'Ctrl+Shift+Z',
-      disabled: !actions.hasMultipleTiledPanes && !actions.isMaximizedPane,
+      disabled: (!actions.hasMultipleTiledPanes && !actions.isMaximizedPane) || actions.isFloatingPane,
       run: actions.toggleMaximizePane,
     },
     {
@@ -282,6 +294,73 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
       keywords: 'swap rearrange',
       disabled: !actions.hasMultipleTiledPanes,
       run: actions.movePaneUp,
+    },
+    {
+      id: 'nav.goToAnything',
+      label: 'Go To Anything…',
+      category: 'Tab',
+      shortcut: 'Ctrl+P',
+      keywords: 'quick open jump tab folder favorite',
+      run: actions.goToAnything,
+    },
+    {
+      id: 'nav.goToTab',
+      label: 'Go to Tab…',
+      category: 'Tab',
+      keywords: 'switch jump tab',
+      run: actions.goToTab,
+    },
+    {
+      id: 'nav.goToFolder',
+      label: 'Go to Folder…',
+      category: 'Pane',
+      shortcut: 'Ctrl+Shift+G',
+      keywords: 'cd directory folder navigate',
+      disabled: !actions.canSplitOrClosePane,
+      run: actions.goToFolder,
+    },
+    {
+      id: 'nav.insertPath',
+      label: 'Insert Path…',
+      category: 'Edit',
+      shortcut: 'Ctrl+Shift+I',
+      keywords: 'file path paste insert',
+      disabled: !actions.canSplitOrClosePane,
+      run: actions.insertPath,
+    },
+    {
+      id: 'nav.goToFavorite',
+      label: 'Go to Favorite…',
+      category: 'Pane',
+      shortcut: 'Ctrl+G',
+      keywords: 'bookmark folder favorite cd',
+      run: actions.goToFavorite,
+    },
+    {
+      id: 'nav.toggleFavorite',
+      label: actions.isCurrentFolderFavorite ? 'Unfavorite Current Folder' : 'Favorite Current Folder',
+      category: 'Pane',
+      keywords: 'bookmark star folder favorite',
+      disabled: !actions.canSplitOrClosePane || !actions.hasCurrentFolder,
+      run: actions.toggleFavoriteFolder,
+    },
+    {
+      id: 'nav.back',
+      label: 'Navigate Back',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+[',
+      keywords: 'history previous pane tab',
+      disabled: !actions.canNavigateBack,
+      run: actions.navigateBack,
+    },
+    {
+      id: 'nav.forward',
+      label: 'Navigate Forward',
+      category: 'Pane',
+      shortcut: 'Ctrl+Alt+Shift+]',
+      keywords: 'history next pane tab',
+      disabled: !actions.canNavigateForward,
+      run: actions.navigateForward,
     },
     {
       id: 'pane.moveDown',

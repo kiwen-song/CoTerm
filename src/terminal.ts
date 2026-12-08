@@ -478,12 +478,19 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
     }
     if (event.ctrlKey && event.altKey) {
       const k = event.key.toLowerCase();
-      if (event.key === 'Enter' || k === 'm' || (event.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key))) {
+      if (
+        event.key === 'Enter' ||
+        k === 'm' ||
+        (event.shiftKey &&
+          (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '[', ']', '{', '}'].includes(event.key) ||
+            ['BracketLeft', 'BracketRight'].includes(event.code)))
+      ) {
         return false;
       }
     }
     if (event.ctrlKey && !event.shiftKey && !event.altKey) {
-      if (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0' || event.key === ',' || event.key === '.' || event.key === '/') {
+      const k = event.key.toLowerCase();
+      if (['=', '+', '-', '0', ',', '.', '/', 'p', 'g'].includes(k)) {
         return false;
       }
     }
@@ -500,7 +507,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
         // Chromium's native paste event preserves bracketed-paste & IME; captured above for multiline guard.
         return false;
       }
-      if (['a', 'f', 'p', 't', 'w', 'z', 'd', 'e', 'o', 'r', 'pageup', 'pagedown'].includes(key)) {
+      if (['a', 'f', 'g', 'i', 'p', 't', 'w', 'z', 'd', 'e', 'o', 'r', 'pageup', 'pagedown'].includes(key)) {
         return false;
       }
     }
@@ -593,6 +600,26 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
     },
     selectAll() {
       terminal.selectAll();
+    },
+    insertText(text: string) {
+      if (!disposed && !ended && text) {
+        terminal.paste(text);
+        terminal.focus();
+      }
+    },
+    sendText(text: string) {
+      if (!disposed && !ended && text) {
+        if (/[\r\n]/.test(text)) {
+          if (promptState === 'unknown') {
+            submittedBeforePrompt = true;
+          } else if (promptState !== 'busy') {
+            promptState = 'busy';
+            options.onActivity({ kind: 'command-start', at: Date.now() });
+          }
+        }
+        send(encoder.encode(text));
+        terminal.focus();
+      }
     },
     clearBuffer() {
       terminal.clear();

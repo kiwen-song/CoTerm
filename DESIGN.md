@@ -31,6 +31,10 @@ Ctrl+. or the header Eye button toggles Activity: when the left sidebar (Ctrl+/)
 
 Panes support four-way splitting (`Split Right`, `Split Down`, `Split Left`, `Split Top`), directional swapping (`Ctrl+Alt+Shift+Arrows`), `Balance Splits` (equalizing sibling spans per axis), `Rename Pane…`, `Close Other Panes`, `Move Pane to Tab…` (keeping the live PTY intact), and floating/docking (`Ctrl+Alt+Enter`, draggable & resizable overlay with minimize/restore via `Ctrl+Alt+M` / `Ctrl+Alt+Shift+Enter`).
 
+## Quick navigation
+
+`Ctrl+P` opens `Go To Anything…` (tabs, panes, favorite folders, and subdirectories), `Ctrl+Shift+G` opens `Go to Folder…`, `Ctrl+Shift+I` opens `Insert Path…`, `Ctrl+G` opens `Go to Favorite…` (persisted in preferences), and `Ctrl+Alt+Shift+[` / `]` navigates pane focus history back and forward.
+
 ## Implementation ownership
 
 `App` owns workspace and close-request state. `workspace.ts` provides pure removal/reordering operations; `TitleBar` emits tab actions and owns only drag feedback. `TabContextMenu` and `TabDialogs` display actions without managing terminals. The existing in-process PTY registry owns shells; `terminal_processes` inspects their Windows process descendants only when a close is requested. The terminal controller tracks prompt state. Approved window closure uses Tauri's destroy operation, so it cannot re-enter the native close guard.

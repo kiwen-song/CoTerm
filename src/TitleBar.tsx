@@ -3,7 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Command, Copy, Eye, Menu, Minus, PanelsTopLeft, Plus, Square, Terminal, X } from 'lucide-react';
 import { summarizeWorkspaceActivity, tabActivityIndicator } from './activity';
-import { collectPaneIds } from './layout';
+import { collectTabPaneIds } from './layout';
 import { panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 
 export type MenuPosition = { kind: 'main' | 'new'; left: number; top: number };
@@ -250,7 +250,7 @@ export function TitleBar({
           }}
         />
         {tabs.map((tab) => {
-          const paneIds = collectPaneIds(tab.root);
+          const paneIds = collectTabPaneIds(tab);
           const activePane = panes[tab.activePaneId] ?? panes[paneIds[0]];
           const label = tabLabel(tab, panes, desktop);
           const path = activePane ? panePath(activePane, desktop) : '';

@@ -2,7 +2,7 @@ import { useEffect, useState, type DragEvent, type MouseEvent } from 'react';
 import { Command, Eye, Menu, Plus, Terminal, X } from 'lucide-react';
 import { ActivityRows, useGroupedActivity } from './ActivityList';
 import { summarizeWorkspaceActivity, tabActivityIndicator } from './activity';
-import { collectPaneIds } from './layout';
+import { collectTabPaneIds } from './layout';
 import { panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 import type { MenuPosition } from './TitleBar';
 
@@ -162,7 +162,7 @@ export function Sidebar({
             }}
           >
             {tabs.map((tab) => {
-              const paneIds = collectPaneIds(tab.root);
+              const paneIds = collectTabPaneIds(tab);
               const activePane = panes[tab.activePaneId] ?? panes[paneIds[0]];
               const label = tabLabel(tab, panes, desktop);
               const path = activePane ? panePath(activePane, desktop) : '';
