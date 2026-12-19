@@ -1,6 +1,19 @@
 import type { ITheme } from '@xterm/xterm';
 import type { PaneActivity } from './activity';
+import {
+  applyAppearance,
+  defaultAppearance,
+  normalizeAppearance,
+  type Appearance,
+  type AppliedWindowFx,
+  type ResolvedColorMode,
+  type WindowMaterial,
+} from './appearance';
+import { defaultTerminalFont, normalizeTerminalFont, type TerminalFontConfig } from './fonts';
 import { collectTabPaneIds } from './layout';
+
+export type { Appearance, AppliedWindowFx, ResolvedColorMode, WindowMaterial };
+export { defaultAppearance };
 
 export type ProfileKind = 'powershell' | 'cmd' | 'gitbash' | 'wsl';
 
@@ -20,21 +33,11 @@ export type DesktopInfo = {
   defaultProfileId: string;
 };
 
-export type WindowMaterial = 'acrylic' | 'mica' | 'solid';
-
-export type Appearance = {
-  material: WindowMaterial;
-  translucentPane: boolean;
-  animations: boolean;
-};
-
-export type ThemeId = 'obsidian' | 'graphite' | 'monochrome' | 'nordic' | 'amber';
+export type ThemeId = 'obsidian' | 'graphite' | 'monochrome' | 'nordic' | 'amber' | 'alabaster' | 'paper';
 export type CursorStyle = 'block' | 'underline' | 'bar';
 
 export type TerminalSettings = {
-  fontFamily: string;
-  fontSize: number;
-  lineHeight: number;
+  font: TerminalFontConfig;
   cursorStyle: CursorStyle;
   cursorBlink: boolean;
   scrollback: number;
@@ -44,7 +47,7 @@ export type TerminalSettings = {
 };
 
 export type AppConfig = {
-  version: 2;
+  version: 3;
   defaultProfileId: string;
   appearance: Appearance;
   terminal: TerminalSettings;
@@ -92,6 +95,8 @@ export type TabState = {
 
 export type TerminalThemePreset = {
   id: ThemeId;
+  mode: ResolvedColorMode;
+  canvasHex: string;
   name: string;
   description: string;
   swatches: [string, string, string, string];
@@ -101,6 +106,8 @@ export type TerminalThemePreset = {
 export const terminalThemes: readonly TerminalThemePreset[] = [
   {
     id: 'obsidian',
+    mode: 'dark',
+    canvasHex: '#0b0d10',
     name: 'Obsidian Neutral',
     description: 'CoTerm default neutral charcoal with muted ANSI accents.',
     swatches: ['#0b0d10', '#e6e6e7', '#83a8da', '#9bbb8c'],
@@ -130,11 +137,13 @@ export const terminalThemes: readonly TerminalThemePreset[] = [
   },
   {
     id: 'graphite',
+    mode: 'dark',
+    canvasHex: '#141517',
     name: 'Graphite Soft',
     description: 'Lower-glare neutral gray ink for extended coding sessions.',
     swatches: ['#141517', '#dcdcdc', '#92aed0', '#a3be95'],
     theme: {
-      background: '#0b0d1000',
+      background: '#14151700',
       foreground: '#dcdcdc',
       cursor: '#e4e4e5',
       cursorAccent: '#141517',
@@ -159,6 +168,8 @@ export const terminalThemes: readonly TerminalThemePreset[] = [
   },
   {
     id: 'monochrome',
+    mode: 'dark',
+    canvasHex: '#0b0d10',
     name: 'Monochrome Precision',
     description: 'Pure grayscale hierarchy with minimal chromatic distraction.',
     swatches: ['#0b0d10', '#f0f0f0', '#b4b4b6', '#767679'],
@@ -188,11 +199,13 @@ export const terminalThemes: readonly TerminalThemePreset[] = [
   },
   {
     id: 'nordic',
+    mode: 'dark',
+    canvasHex: '#0d0f12',
     name: 'Ash & Frost',
     description: 'Neutral charcoal paired with crisp cool-gray highlights.',
     swatches: ['#0d0f12', '#e4e7eb', '#7ca7d9', '#8bc2b5'],
     theme: {
-      background: '#0b0d1000',
+      background: '#0d0f1200',
       foreground: '#e4e7eb',
       cursor: '#eef1f5',
       cursorAccent: '#0d0f12',
@@ -217,11 +230,13 @@ export const terminalThemes: readonly TerminalThemePreset[] = [
   },
   {
     id: 'amber',
+    mode: 'dark',
+    canvasHex: '#100f0d',
     name: 'Warm Studio',
     description: 'Muted tungsten tones with warm ochre and olive terminal hues.',
     swatches: ['#100f0d', '#eae4d9', '#d8b47c', '#9eb88c'],
     theme: {
-      background: '#0b0d1000',
+      background: '#100f0d00',
       foreground: '#eae4d9',
       cursor: '#f3ede2',
       cursorAccent: '#100f0d',
@@ -244,14 +259,69 @@ export const terminalThemes: readonly TerminalThemePreset[] = [
       brightWhite: '#fcfaf5',
     },
   },
+  {
+    id: 'alabaster',
+    mode: 'light',
+    canvasHex: '#f8f9fb',
+    name: 'Alabaster Light',
+    description: 'High-clarity neutral daylight canvas with calibrated dark ink.',
+    swatches: ['#f8f9fb', '#1c1e22', '#2660c4', '#2c7a48'],
+    theme: {
+      background: '#f8f9fb00',
+      foreground: '#1c1e22',
+      cursor: '#181a1d',
+      cursorAccent: '#f8f9fb',
+      selectionBackground: 'rgba(47, 111, 235, 0.18)',
+      black: '#24272c',
+      brightBlack: '#6b7280',
+      red: '#c53b3b',
+      green: '#2c7a48',
+      yellow: '#9c6c15',
+      blue: '#2660c4',
+      magenta: '#7f42a6',
+      cyan: '#1f787d',
+      white: '#d6dae0',
+      brightRed: '#db4d4d',
+      brightGreen: '#378f56',
+      brightYellow: '#b57f1e',
+      brightBlue: '#3574de',
+      brightMagenta: '#9553be',
+      brightCyan: '#288f94',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'paper',
+    mode: 'light',
+    canvasHex: '#faf8f3',
+    name: 'Warm Paper Light',
+    description: 'Gentle off-white paper canvas with soft low-glare ink contrast.',
+    swatches: ['#faf8f3', '#27241f', '#35639e', '#3c7a4e'],
+    theme: {
+      background: '#faf8f300',
+      foreground: '#27241f',
+      cursor: '#2b2722',
+      cursorAccent: '#faf8f3',
+      selectionBackground: 'rgba(130, 108, 72, 0.2)',
+      black: '#2f2b25',
+      brightBlack: '#7a746a',
+      red: '#b84238',
+      green: '#3c7a4e',
+      yellow: '#9a6b1b',
+      blue: '#35639e',
+      magenta: '#7e4a87',
+      cyan: '#2e7672',
+      white: '#dfd9ce',
+      brightRed: '#cf5349',
+      brightGreen: '#4b8f5e',
+      brightYellow: '#b37e24',
+      brightBlue: '#4476b5',
+      brightMagenta: '#945d9e',
+      brightCyan: '#3b8c87',
+      brightWhite: '#fffdf9',
+    },
+  },
 ];
-
-export const fontPresets = [
-  { label: 'Cascadia Mono', value: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace' },
-  { label: 'Consolas', value: 'Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace' },
-  { label: 'JetBrains Mono', value: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace' },
-  { label: 'Fira Code', value: '"Fira Code", "Cascadia Mono", Consolas, monospace' },
-] as const;
 
 export const fallbackProfiles: ShellProfile[] = [
   {
@@ -271,9 +341,7 @@ export const fallbackProfiles: ShellProfile[] = [
 ];
 
 export const defaultTerminalSettings: TerminalSettings = {
-  fontFamily: fontPresets[0].value,
-  fontSize: 16,
-  lineHeight: 1.15,
+  font: { ...defaultTerminalFont },
   cursorStyle: 'block',
   cursorBlink: true,
   scrollback: 10000,
@@ -282,13 +350,21 @@ export const defaultTerminalSettings: TerminalSettings = {
   themeId: 'obsidian',
 };
 
-export const defaultAppearance: Appearance = {
-  material: 'acrylic',
-  translucentPane: true,
-  animations: true,
-};
+export function createDefaultConfig(): AppConfig {
+  return {
+    version: 3,
+    defaultProfileId: 'pwsh',
+    appearance: { ...defaultAppearance },
+    terminal: {
+      ...defaultTerminalSettings,
+      font: { ...defaultTerminalFont, extraFallbacks: [] },
+    },
+    favorites: [],
+  };
+}
 
-const configKey = 'coterm.config.v2';
+const configKeyV3 = 'coterm.config.v3';
+const configKeyV2 = 'coterm.config.v2';
 const legacyShellKey = 'coterm.defaultShell';
 const legacyAppearanceKey = 'coterm.appearance';
 
@@ -296,96 +372,117 @@ function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
+type RawConfigInput = {
+  version?: number;
+  defaultProfileId?: unknown;
+  appearance?: Partial<Appearance>;
+  terminal?: Partial<TerminalSettings> & {
+    fontFamily?: string;
+    fontSize?: number;
+    lineHeight?: number;
+  };
+  favorites?: unknown;
+};
+
+export function normalizeConfig(raw: RawConfigInput): AppConfig {
+  const themeId: ThemeId = terminalThemes.some((t) => t.id === raw.terminal?.themeId)
+    ? (raw.terminal!.themeId as ThemeId)
+    : 'obsidian';
+  const cursorStyle: CursorStyle =
+    raw.terminal?.cursorStyle === 'underline' || raw.terminal?.cursorStyle === 'bar'
+      ? raw.terminal.cursorStyle
+      : 'block';
+
+  return {
+    version: 3,
+    defaultProfileId:
+      typeof raw.defaultProfileId === 'string' && raw.defaultProfileId.trim()
+        ? raw.defaultProfileId.trim()
+        : 'pwsh',
+    appearance: normalizeAppearance(raw.appearance),
+    terminal: {
+      font: normalizeTerminalFont(raw.terminal?.font, {
+        fontFamily: raw.terminal?.fontFamily,
+        fontSize: raw.terminal?.fontSize,
+        lineHeight: raw.terminal?.lineHeight,
+      }),
+      cursorStyle,
+      cursorBlink: raw.terminal?.cursorBlink ?? true,
+      scrollback: clamp(Number(raw.terminal?.scrollback) || 10000, 1000, 50000),
+      copyOnSelect: raw.terminal?.copyOnSelect ?? true,
+      confirmMultilinePaste: raw.terminal?.confirmMultilinePaste ?? true,
+      themeId,
+    },
+    favorites: Array.isArray(raw.favorites)
+      ? raw.favorites.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [],
+  };
+}
+
 export function readConfig(): AppConfig {
   try {
-    const rawText = localStorage.getItem(configKey);
-    if (rawText) {
-      const raw = JSON.parse(rawText) as Partial<AppConfig>;
-      const material: WindowMaterial =
-        raw.appearance?.material === 'mica' ||
-        raw.appearance?.material === 'solid' ||
-        raw.appearance?.material === 'acrylic'
-          ? raw.appearance.material
-          : 'acrylic';
-      const themeId: ThemeId = terminalThemes.some((t) => t.id === raw.terminal?.themeId)
-        ? (raw.terminal!.themeId as ThemeId)
-        : 'obsidian';
-      const cursorStyle: CursorStyle =
-        raw.terminal?.cursorStyle === 'underline' || raw.terminal?.cursorStyle === 'bar'
-          ? raw.terminal.cursorStyle
-          : 'block';
+    const rawV3 = localStorage.getItem(configKeyV3);
+    if (rawV3) {
+      return normalizeConfig(JSON.parse(rawV3) as RawConfigInput);
+    }
 
-      return {
-        version: 2,
-        defaultProfileId: typeof raw.defaultProfileId === 'string' && raw.defaultProfileId ? raw.defaultProfileId : 'pwsh',
-        appearance: {
-          material,
-          translucentPane: raw.appearance?.translucentPane ?? true,
-          animations: raw.appearance?.animations ?? true,
-        },
-        terminal: {
-          fontFamily:
-            typeof raw.terminal?.fontFamily === 'string' && raw.terminal.fontFamily.trim()
-              ? raw.terminal.fontFamily
-              : defaultTerminalSettings.fontFamily,
-          fontSize: clamp(Number(raw.terminal?.fontSize) || 16, 10, 28),
-          lineHeight: clamp(Number(raw.terminal?.lineHeight) || 1.15, 1.0, 1.8),
-          cursorStyle,
-          cursorBlink: raw.terminal?.cursorBlink ?? true,
-          scrollback: clamp(Number(raw.terminal?.scrollback) || 10000, 1000, 50000),
-          copyOnSelect: raw.terminal?.copyOnSelect ?? true,
-          confirmMultilinePaste: raw.terminal?.confirmMultilinePaste ?? true,
-          themeId,
-        },
-        favorites: Array.isArray(raw.favorites)
-          ? raw.favorites.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
-          : [],
-      };
+    const rawV2 = localStorage.getItem(configKeyV2);
+    if (rawV2) {
+      return normalizeConfig(JSON.parse(rawV2) as RawConfigInput);
     }
 
     // Migrate Phase 1 settings seamlessly.
     const legacyShell = localStorage.getItem(legacyShellKey);
     const legacyApp = JSON.parse(localStorage.getItem(legacyAppearanceKey) ?? '{}') as Partial<Appearance>;
-    const material: WindowMaterial =
-      legacyApp.material === 'mica' || legacyApp.material === 'solid' || legacyApp.material === 'acrylic'
-        ? legacyApp.material
-        : 'acrylic';
-    return {
-      version: 2,
+    return normalizeConfig({
       defaultProfileId: legacyShell === 'wsl' ? 'wsl' : 'pwsh',
-      appearance: {
-        material,
-        translucentPane: legacyApp.translucentPane ?? true,
-        animations: legacyApp.animations ?? true,
-      },
-      terminal: { ...defaultTerminalSettings },
-      favorites: [],
-    };
+      appearance: legacyApp,
+    });
   } catch {
-    return {
-      version: 2,
-      defaultProfileId: 'pwsh',
-      appearance: { ...defaultAppearance },
-      terminal: { ...defaultTerminalSettings },
-      favorites: [],
-    };
+    return createDefaultConfig();
   }
 }
 
 export function saveConfig(config: AppConfig) {
-  localStorage.setItem(configKey, JSON.stringify(config));
+  localStorage.setItem(configKeyV3, JSON.stringify(config));
 }
 
-export function applyAppearanceAttrs(appearance: Appearance, runtime: 'tauri' | 'web') {
-  const root = document.documentElement;
-  root.dataset.runtime = runtime;
-  root.dataset.material = appearance.material;
-  root.dataset.paneGlass = appearance.translucentPane && appearance.material !== 'solid' ? 'on' : 'off';
-  root.dataset.motion = appearance.animations ? 'on' : 'reduced';
+export function exportConfigJson(config: AppConfig): string {
+  return JSON.stringify(config, null, 2);
+}
+
+export function parseImportedConfig(
+  rawJson: string,
+): { ok: true; config: AppConfig } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Configuration must be a JSON object.' };
+    }
+    const obj = parsed as RawConfigInput;
+    if (!obj.appearance && !obj.terminal && !obj.defaultProfileId && !obj.favorites) {
+      return { ok: false, error: 'JSON does not contain recognizable CoTerm settings.' };
+    }
+    return { ok: true, config: normalizeConfig(obj) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `Invalid JSON: ${err.message}` : 'Invalid JSON file.',
+    };
+  }
+}
+
+export function applyAppAppearance(config: AppConfig, runtime: 'tauri' | 'web'): AppliedWindowFx {
+  const preset = getThemePreset(config.terminal.themeId);
+  return applyAppearance(config.appearance, preset.canvasHex, runtime);
 }
 
 export function getThemePreset(themeId: ThemeId): TerminalThemePreset {
   return terminalThemes.find((t) => t.id === themeId) ?? terminalThemes[0];
+}
+
+export function defaultThemeForMode(mode: ResolvedColorMode): ThemeId {
+  return mode === 'light' ? 'alabaster' : 'obsidian';
 }
 
 export function availableProfiles(desktop?: DesktopInfo): ShellProfile[] {
@@ -423,6 +520,40 @@ export function panePath(pane: PaneState, desktop?: DesktopInfo): string {
   if (pane.cwd) return pane.cwd;
   const profile = resolveProfile(pane.profileId, desktop);
   return profile.kind === 'wsl' ? profile.detail : desktop?.cwd ?? '';
+}
+
+export function formatShortPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const winHome = /^[A-Za-z]:\\Users\\[^\\]+(?:\\(.*))?$/i.exec(trimmed);
+  if (winHome) {
+    return winHome[1] ? `~\\${winHome[1]}` : '~';
+  }
+  const posixHome = /^\/home\/[^/]+(?:\/(.*))?$/.exec(trimmed);
+  if (posixHome) {
+    return posixHome[1] ? `~/${posixHome[1]}` : '~';
+  }
+  return trimmed;
+}
+
+export function paneDisplayPath(pane: PaneState, desktop?: DesktopInfo): string {
+  if (pane.cwd) return formatShortPath(pane.cwd);
+  const profile = resolveProfile(pane.profileId, desktop);
+  if (profile.kind === 'wsl') return '';
+  return formatShortPath(desktop?.cwd ?? '');
+}
+
+export function cleanPaneTitle(title: string | undefined, label: string, fullPath: string): string {
+  const trimmed = title?.trim() ?? '';
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === label.toLowerCase() || lower === fullPath.toLowerCase()) return '';
+  // Suppress noisy default ConPTY / Windows shell executable paths (e.g. C:\Program Files\...\pwsh.exe)
+  if (/^[a-z]:[\\/].+\.exe$/i.test(trimmed)) return '';
+  if (/^(?:windows\s+powershell|powershell(?:\s+7)?|pwsh|command\s+prompt|cmd(?:\.exe)?|bash(?:\.exe)?|mingw64:.*)$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
 }
 
 export function windowsPathToWsl(path: string): string {

@@ -173,14 +173,14 @@ def run_ui(page, desktop):
         assert active_id(page) == seq_a
         print("PASS: sequential close during exit animation selects nearest surviving tab")
 
-        config = page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v2'))")
-        config["terminal"]["fontSize"] = 19
-        page.evaluate("config => localStorage.setItem('coterm.config.v2', JSON.stringify(config))", config)
+        config = page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v3'))")
+        config["terminal"]["font"]["size"] = 19
+        page.evaluate("config => localStorage.setItem('coterm.config.v3', JSON.stringify(config))", config)
         old_id = tab_ids(page)[0]
         page.reload(wait_until="networkidle")
         expect(page.get_by_role("tab")).to_have_count(1)
         assert tab_ids(page)[0] != old_id
-        assert page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v2')).terminal.fontSize") == 19
+        assert page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v3')).terminal.font.size") == 19
         print("PASS: new workspace and saved preferences after reload")
     else:
         task_tab = new_tab(page)

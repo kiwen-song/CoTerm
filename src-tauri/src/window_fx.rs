@@ -23,6 +23,14 @@ pub enum WindowMaterial {
     Solid,
 }
 
+#[derive(Clone, Copy, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
 fn set_attr<T>(hwnd: HWND, attr: i32, value: &T) {
     unsafe {
         let _ = DwmSetWindowAttribute(
@@ -34,21 +42,37 @@ fn set_attr<T>(hwnd: HWND, attr: i32, value: &T) {
     }
 }
 
-pub fn apply_material(window: &WebviewWindow, material: WindowMaterial) {
+fn rgb_to_colorref(rgb: [u8; 3]) -> u32 {
+    // Win32 COLORREF is 0x00BBGGRR
+    ((rgb[2] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[0] as u32)
+}
+
+pub fn apply_material(
+    window: &WebviewWindow,
+    material: WindowMaterial,
+    theme_mode: WindowThemeMode,
+    border_color: Option<[u8; 3]>,
+) {
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
     let hwnd: HWND = raw_hwnd.0;
     let build = windows_version::OsVersion::current().build;
+    let is_light = matches!(theme_mode, WindowThemeMode::Light);
 
-    // Enforce dark chrome and subtle neutral 1px frame border (COLORREF: 0x00BBGGRR).
-    let dark: u32 = 1;
+    // Sync DWM dark/light chrome and subtle 1px frame border.
+    let dark: u32 = if is_light { 0 } else { 1 };
     set_attr(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
 
     if build >= 22000 {
         set_attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
-        let neutral_border: u32 = 0x002c2b2a;
-        set_attr(hwnd, DWMWA_BORDER_COLOR, &neutral_border);
+        let default_border = if is_light {
+            [0xd2, 0xd4, 0xd8]
+        } else {
+            [0x2a, 0x2b, 0x2c]
+        };
+        let border_ref = rgb_to_colorref(border_color.unwrap_or(default_border));
+        set_attr(hwnd, DWMWA_BORDER_COLOR, &border_ref);
     }
 
     if build >= 22523 {
@@ -77,13 +101,28 @@ pub fn apply_material(window: &WebviewWindow, material: WindowMaterial) {
         set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
     } else {
         let effects = match material {
-            WindowMaterial::Acrylic => Some(
+            WindowMaterial::Acrylic => {
+                let tint = if is_light {
+                    Color(242, 244, 247, 200)
+                } else {
+                    Color(18, 19, 20, 190)
+                };
+                Some(
+                    EffectsBuilder::new()
+                        .effect(Effect::Acrylic)
+                        .color(tint)
+                        .build(),
+                )
+            }
+            WindowMaterial::Mica => Some(
                 EffectsBuilder::new()
-                    .effect(Effect::Acrylic)
-                    .color(Color(18, 19, 20, 190))
+                    .effect(if is_light {
+                        Effect::MicaLight
+                    } else {
+                        Effect::MicaDark
+                    })
                     .build(),
             ),
-            WindowMaterial::Mica => Some(EffectsBuilder::new().effect(Effect::MicaDark).build()),
             WindowMaterial::Solid => None,
         };
         let _ = window.set_effects(effects);
@@ -91,6 +130,11 @@ pub fn apply_material(window: &WebviewWindow, material: WindowMaterial) {
 }
 
 #[tauri::command]
-pub fn set_window_material(material: WindowMaterial, window: WebviewWindow) {
-    apply_material(&window, material);
+pub fn set_window_material(
+    material: WindowMaterial,
+    theme_mode: Option<WindowThemeMode>,
+    border_color: Option<[u8; 3]>,
+    window: WebviewWindow,
+) {
+    apply_material(&window, material, theme_mode.unwrap_or_default(), border_color);
 }

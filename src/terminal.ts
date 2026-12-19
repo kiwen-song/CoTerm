@@ -7,6 +7,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { TerminalActivityEvent } from './activity';
+import { composeTerminalFontFamily } from './fonts';
 import { getThemePreset, type TerminalSettings } from './model';
 
 export type ExitInfo = { exitCode: number | null; error: string | null };
@@ -101,12 +102,17 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   let currentCwd = options.cwd;
   let isVisible = options.visible;
 
+  let currentFontFamily = composeTerminalFontFamily(currentSettings.font);
+
   const terminal = new Terminal({
     allowProposedApi: true,
     allowTransparency: true,
-    fontFamily: currentSettings.fontFamily,
-    fontSize: currentSettings.fontSize,
-    lineHeight: currentSettings.lineHeight,
+    fontFamily: currentFontFamily,
+    fontSize: currentSettings.font.size,
+    lineHeight: currentSettings.font.lineHeight,
+    fontWeight: currentSettings.font.weight,
+    fontWeightBold: currentSettings.font.boldWeight,
+    letterSpacing: currentSettings.font.letterSpacing,
     cursorStyle: currentSettings.cursorStyle,
     cursorInactiveStyle: 'outline',
     cursorBlink: currentSettings.cursorBlink,
@@ -515,14 +521,20 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
   });
 
   let lastSearchKey = '';
-  const searchDecorations = {
-    matchBackground: 'rgba(255, 255, 255, 0.16)',
-    matchBorder: 'rgba(255, 255, 255, 0.25)',
-    matchOverviewRuler: 'rgba(255, 255, 255, 0.35)',
-    activeMatchBackground: '#2f6feb',
-    activeMatchBorder: '#6ea1ff',
-    activeMatchColorOverviewRuler: '#2f6feb',
-  };
+  function getSearchDecorations() {
+    const style = getComputedStyle(document.documentElement);
+    const accent = style.getPropertyValue('--accent').trim() || '#2f6feb';
+    const accentText = style.getPropertyValue('--accent-text').trim() || '#6ea1ff';
+    const isLight = document.documentElement.dataset.themeMode === 'light';
+    return {
+      matchBackground: isLight ? 'rgba(15, 18, 24, 0.14)' : 'rgba(255, 255, 255, 0.16)',
+      matchBorder: isLight ? 'rgba(15, 18, 24, 0.24)' : 'rgba(255, 255, 255, 0.25)',
+      matchOverviewRuler: isLight ? 'rgba(15, 18, 24, 0.35)' : 'rgba(255, 255, 255, 0.35)',
+      activeMatchBackground: accent,
+      activeMatchBorder: accentText,
+      activeMatchColorOverviewRuler: accent,
+    };
+  }
 
   function runSearch(direction: 'next' | 'previous', query: string, opts?: ISearchOptions) {
     if (!query) {
@@ -538,7 +550,7 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
       lastSearchKey = optsKey;
     }
     try {
-      const merged = { decorations: searchDecorations, ...opts };
+      const merged = { decorations: getSearchDecorations(), ...opts };
       return direction === 'next' ? searchAddon.findNext(query, merged) : searchAddon.findPrevious(query, merged);
     } catch {
       searchAddon.clearDecorations();
@@ -567,19 +579,35 @@ export function attachTerminal(host: HTMLElement, options: AttachTerminalOptions
     },
     updateSettings(next: TerminalSettings) {
       if (disposed) return;
-      const layoutChanged =
-        next.fontFamily !== currentSettings.fontFamily ||
-        next.fontSize !== currentSettings.fontSize ||
-        next.lineHeight !== currentSettings.lineHeight;
+      const nextFontFamily = composeTerminalFontFamily(next.font);
+      const fontChanged =
+        nextFontFamily !== currentFontFamily ||
+        next.font.size !== currentSettings.font.size ||
+        next.font.lineHeight !== currentSettings.font.lineHeight ||
+        next.font.weight !== currentSettings.font.weight ||
+        next.font.boldWeight !== currentSettings.font.boldWeight ||
+        next.font.letterSpacing !== currentSettings.font.letterSpacing;
+      const themeChanged = next.themeId !== currentSettings.themeId;
       currentSettings = next;
-      terminal.options.fontFamily = next.fontFamily;
-      terminal.options.fontSize = next.fontSize;
-      terminal.options.lineHeight = next.lineHeight;
+      currentFontFamily = nextFontFamily;
+      terminal.options.fontFamily = nextFontFamily;
+      terminal.options.fontSize = next.font.size;
+      terminal.options.lineHeight = next.font.lineHeight;
+      terminal.options.fontWeight = next.font.weight;
+      terminal.options.fontWeightBold = next.font.boldWeight;
+      terminal.options.letterSpacing = next.font.letterSpacing;
       terminal.options.cursorStyle = next.cursorStyle;
       terminal.options.cursorBlink = next.cursorBlink;
       terminal.options.scrollback = next.scrollback;
       terminal.options.theme = getThemePreset(next.themeId).theme;
-      if (layoutChanged) fitView();
+      if (fontChanged || themeChanged) {
+        try {
+          terminal.clearTextureAtlas();
+        } catch {
+          // Ignore if renderer is not yet mounted.
+        }
+      }
+      if (fontChanged) fitView();
     },
     hasSelection() {
       return terminal.hasSelection();

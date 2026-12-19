@@ -196,7 +196,7 @@ export function MovePaneModal({
               role="option"
               aria-selected={idx === selectedIndex}
               data-active={idx === selectedIndex ? 'true' : undefined}
-              className={`palette-item${idx === selectedIndex ? ' selected' : ''}`}
+              className={`palette-item move-pane-item${idx === selectedIndex ? ' selected' : ''}`}
               onMouseEnter={() => setSelectedIndex(idx)}
               onClick={() => pick(idx)}
             >

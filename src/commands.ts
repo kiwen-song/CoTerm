@@ -152,10 +152,10 @@ export function buildCommands(actions: CommandActions): CommandDef[] {
     },
     {
       id: 'pane.duplicate',
-      label: 'Duplicate Pane (Same Directory)',
+      label: 'Duplicate Pane',
       category: 'Pane',
       shortcut: 'Ctrl+Shift+D',
-      keywords: 'clone cwd directory',
+      keywords: 'same directory clone cwd directory',
       run: actions.duplicatePane,
     },
     {

@@ -44,7 +44,7 @@ def run_ui(page, desktop):
     expect(page.get_by_role("tab")).to_have_count(1)
     if desktop:
         page.wait_for_timeout(800)
-    original_config = page.evaluate("localStorage.getItem('coterm.config.v2')")
+    original_config = page.evaluate("localStorage.getItem('coterm.config.v3')")
 
     try:
         first = suite.tab_ids(page)[0]
@@ -155,7 +155,7 @@ def run_ui(page, desktop):
         page.keyboard.press("Control+g")
         fav_dialog = page.get_by_role("dialog", name="Go to favorite")
         expect(fav_dialog).to_be_visible()
-        if not page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v2') || '{}').favorites?.length"):
+        if not page.evaluate("JSON.parse(localStorage.getItem('coterm.config.v3') || '{}').favorites?.length"):
             expect(fav_dialog).to_contain_text("No favorites yet")
         page.keyboard.press("Escape")
         expect(fav_dialog).to_have_count(0)
@@ -311,7 +311,7 @@ def run_ui(page, desktop):
         print("PASS: no browser exceptions")
     finally:
         if original_config is not None:
-            page.evaluate("c => localStorage.setItem('coterm.config.v2', c)", original_config)
+            page.evaluate("c => localStorage.setItem('coterm.config.v3', c)", original_config)
 
 
 suite.run_ui = run_ui

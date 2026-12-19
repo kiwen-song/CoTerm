@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Command, Copy, Eye, Menu, Minus, PanelsTopLeft, Plus, Square, Terminal, X } from 'lucide-react';
 import { summarizeWorkspaceActivity, tabActivityIndicator } from './activity';
 import { collectTabPaneIds } from './layout';
-import { panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
+import { paneDisplayPath, panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 
 export type MenuPosition = { kind: 'main' | 'new'; left: number; top: number };
 
@@ -16,6 +16,7 @@ type Props = {
   desktop?: DesktopInfo;
   menu?: MenuPosition;
   sidebarOpen: boolean;
+  showWorkspaceBadge?: boolean;
   activityActive: boolean;
   processesByPane: Record<string, string[]>;
   onMenu: (menu: MenuPosition) => void;
@@ -39,6 +40,7 @@ export function TitleBar({
   desktop,
   menu,
   sidebarOpen,
+  showWorkspaceBadge = true,
   activityActive,
   processesByPane,
   onMenu,
@@ -201,13 +203,15 @@ export function TitleBar({
           <Command />
         </button>
       </div>
-      <div className="workspace" data-tauri-drag-region>
-        <PanelsTopLeft size={15} />
-        <span>
-          <strong>Local workspace</strong>
-          <small>{desktop?.hostname ?? 'Windows'}</small>
-        </span>
-      </div>
+      {showWorkspaceBadge && (
+        <div className="workspace" data-tauri-drag-region>
+          <PanelsTopLeft size={15} />
+          <span>
+            <strong>Local workspace</strong>
+            <small>{desktop?.hostname ?? 'Windows'}</small>
+          </span>
+        </div>
+      )}
       <div
         className="tab-strip"
         ref={tabStrip}
@@ -253,7 +257,8 @@ export function TitleBar({
           const paneIds = collectTabPaneIds(tab);
           const activePane = panes[tab.activePaneId] ?? panes[paneIds[0]];
           const label = tabLabel(tab, panes, desktop);
-          const path = activePane ? panePath(activePane, desktop) : '';
+          const fullPath = activePane ? panePath(activePane, desktop) : '';
+          const displayPath = activePane ? paneDisplayPath(activePane, desktop) : '';
           const isClosing = closingTabs.has(tab.id);
           const isSelected = tab.id === active && !isClosing;
           const isExited = paneIds.some((pid) => Boolean(panes[pid]?.exited));
@@ -291,7 +296,7 @@ export function TitleBar({
                 aria-controls={`pane-${tab.id}`}
                 aria-selected={isSelected}
                 tabIndex={isSelected ? 0 : -1}
-                title={`${displayLabel} ${path}`}
+                title={fullPath ? `${displayLabel} — ${fullPath}` : displayLabel}
                 onClick={() => onSelect(tab.id)}
                 onDoubleClick={() => onRename(tab.id)}
               >
@@ -310,7 +315,7 @@ export function TitleBar({
                 </span>
                 <span className="tab-text">
                   <span className="tab-name">{displayLabel}</span>
-                  {!tab.name && path && <span className="tab-path">{path}</span>}
+                  {!tab.name && displayPath && <span className="tab-path">{displayPath}</span>}
                 </span>
               </button>
               <button

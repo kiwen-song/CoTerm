@@ -22,8 +22,11 @@ import {
   type SplitDirection,
 } from './layout';
 import {
-  applyAppearanceAttrs,
+  applyAppAppearance,
   availableProfiles,
+  createDefaultConfig,
+  defaultAppearance,
+  defaultTerminalSettings,
   paneLabel,
   panePath,
   readConfig,
@@ -31,11 +34,13 @@ import {
   saveConfig,
   tabLabel,
   windowsPathToWsl,
+  type AppConfig,
   type Appearance,
   type DesktopInfo,
   type FloatingPaneState,
   type TerminalSettings,
 } from './model';
+import type { TerminalFontConfig } from './fonts';
 import { NavigationModal, type NavModalKind } from './NavigationModal';
 import { MovePaneModal, RenamePaneDialog } from './PaneDialogs';
 import { PasteConfirmDialog } from './PasteConfirmDialog';
@@ -118,7 +123,7 @@ export default function App() {
   const [movePaneTarget, setMovePaneTarget] = useState<{ tabId: string; paneId: string; closing: boolean }>();
   const [closePrompt, setClosePrompt] = useState<{ intent: CloseIntent; tasks: ClosingTask[] }>();
   const [closeChecking, setCloseChecking] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => config.appearance.defaultTabLayout === 'sidebar');
   const [sidebarMode, setSidebarMode] = useState<'tabs' | 'activity'>('tabs');
   const [activityModal, setActivityModal] = useState<PaletteState>();
   const [navModal, setNavModal] = useState<{ kind: NavModalKind; closing: boolean }>();
@@ -274,11 +279,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    applyAppearanceAttrs(config.appearance, isTauri() ? 'tauri' : 'web');
+    const apply = () => {
+      const fx = applyAppAppearance(config, isTauri() ? 'tauri' : 'web');
+      if (isTauri()) {
+        void invoke('set_window_material', {
+          material: fx.material,
+          themeMode: fx.themeMode,
+          borderColor: fx.borderColor,
+        }).catch(() => {});
+      }
+    };
+    apply();
     saveConfig(config);
-    if (isTauri()) {
-      void invoke('set_window_material', { material: config.appearance.material }).catch(() => {});
-    }
+    if (config.appearance.colorMode !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onSystemThemeChange = () => apply();
+    mq.addEventListener('change', onSystemThemeChange);
+    return () => mq.removeEventListener('change', onSystemThemeChange);
   }, [config]);
 
   useEffect(() => {
@@ -327,6 +344,9 @@ export default function App() {
   }, []);
 
   const updateAppearance = useCallback((patch: Partial<Appearance>) => {
+    if (patch.defaultTabLayout) {
+      setSidebarOpen(patch.defaultTabLayout === 'sidebar');
+    }
     setConfig((prev) => ({ ...prev, appearance: { ...prev.appearance, ...patch } }));
   }, []);
 
@@ -334,11 +354,39 @@ export default function App() {
     setConfig((prev) => ({ ...prev, terminal: { ...prev.terminal, ...patch } }));
   }, []);
 
+  const updateTerminalFont = useCallback((patch: Partial<TerminalFontConfig>) => {
+    setConfig((prev) => ({
+      ...prev,
+      terminal: { ...prev.terminal, font: { ...prev.terminal.font, ...patch } },
+    }));
+  }, []);
+
+  const replaceConfig = useCallback((next: AppConfig) => {
+    setSidebarOpen(next.appearance.defaultTabLayout === 'sidebar');
+    setConfig(next);
+  }, []);
+
+  const resetDefaults = useCallback(() => {
+    const fresh = createDefaultConfig();
+    setSidebarOpen(fresh.appearance.defaultTabLayout === 'sidebar');
+    setConfig((prev) => ({
+      ...prev,
+      appearance: { ...defaultAppearance },
+      terminal: {
+        ...defaultTerminalSettings,
+        font: { ...defaultTerminalSettings.font, extraFallbacks: [] },
+      },
+    }));
+  }, []);
+
   const zoomDelta = useCallback((delta: number) => {
     setConfig((prev) => {
-      const nextSize = delta === 0 ? 16 : Math.min(28, Math.max(10, prev.terminal.fontSize + delta));
-      if (nextSize === prev.terminal.fontSize) return prev;
-      return { ...prev, terminal: { ...prev.terminal, fontSize: nextSize } };
+      const nextSize = delta === 0 ? 16 : Math.min(28, Math.max(10, prev.terminal.font.size + delta));
+      if (nextSize === prev.terminal.font.size) return prev;
+      return {
+        ...prev,
+        terminal: { ...prev.terminal, font: { ...prev.terminal.font, size: nextSize } },
+      };
     });
   }, []);
 
@@ -1248,7 +1296,7 @@ export default function App() {
 
   return (
     <main
-      className={`desktop${windowFocused ? '' : ' window-inactive'}${sidebarOpen ? ' with-sidebar' : ''}`}
+      className={`desktop${windowFocused ? '' : ' window-inactive'}${sidebarOpen ? ' with-sidebar' : ''}${sidebarOpen && config.appearance.sidebarSide === 'right' ? ' sidebar-right' : ''}`}
       inert={closeChecking}
       aria-busy={closeChecking}
     >
@@ -1286,6 +1334,7 @@ export default function App() {
           desktop={desktop}
           menu={activeMenuPosition}
           sidebarOpen={sidebarOpen}
+          showWorkspaceBadge={config.appearance.showWorkspaceBadge}
           activityActive={activityButtonActive}
           processesByPane={processesByPane}
           onSelect={selectTab}
@@ -1308,6 +1357,7 @@ export default function App() {
           panes={panes}
           desktop={desktop}
           settings={config.terminal}
+          paneHeaderMode={config.appearance.paneHeaderMode}
           anyModalOpen={anyModalOpen}
           onFocusPane={focusPane}
           onDirectory={onDirectory}
@@ -1462,13 +1512,14 @@ export default function App() {
           kind={dialog.kind}
           closing={dialog.closing}
           desktop={desktop}
-          defaultProfileId={config.defaultProfileId}
-          appearance={config.appearance}
-          terminal={config.terminal}
+          config={config}
           commands={commands}
           onDefaultProfile={(profileId) => setConfig((prev) => ({ ...prev, defaultProfileId: profileId }))}
           onAppearance={updateAppearance}
           onTerminal={updateTerminal}
+          onTerminalFont={updateTerminalFont}
+          onReplaceConfig={replaceConfig}
+          onResetDefaults={resetDefaults}
           onNew={openTab}
           onClose={dismissDialog}
         />

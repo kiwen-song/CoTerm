@@ -15,8 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import type { TerminalActivityEvent } from './activity';
+import type { PaneHeaderMode } from './appearance';
 import type { SplitDirection } from './layout';
-import { paneLabel, panePath, type DesktopInfo, type PaneState, type TerminalSettings } from './model';
+import { cleanPaneTitle, paneDisplayPath, paneLabel, panePath, type DesktopInfo, type PaneState, type TerminalSettings } from './model';
 import { attachTerminal, type ExitInfo, type SearchMatchState, type TerminalController } from './terminal';
 
 type Props = {
@@ -32,6 +33,7 @@ type Props = {
   canFloat?: boolean;
   canMoveToTab?: boolean;
   showPaneCount: boolean;
+  paneHeaderMode?: PaneHeaderMode;
   onFocusPane: (paneId: string) => void;
   onDirectory: (paneId: string, cwd: string) => void;
   onTitle: (paneId: string, title: string) => void;
@@ -70,6 +72,7 @@ export function TerminalPane({
   canFloat = false,
   canMoveToTab = false,
   showPaneCount,
+  paneHeaderMode = 'always',
   onFocusPane,
   onDirectory,
   onTitle,
@@ -244,22 +247,27 @@ export function TerminalPane({
   }
 
   const label = paneLabel(pane, desktop);
-  const path = panePath(pane, desktop);
+  const fullPath = panePath(pane, desktop);
+  const displayPath = paneDisplayPath(pane, desktop);
+  const cleanedTitle = cleanPaneTitle(pane.title, label, fullPath);
   const hasExit = Boolean(pane.exited);
+  const showHeader =
+    isFloating || paneHeaderMode === 'always' || (paneHeaderMode === 'multi' && showPaneCount);
   const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 220) : 0;
   const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - 380) : 0;
 
   return (
     <div
-      className={`terminal-pane-cell${isActivePane ? ' pane-focused' : ''}${isFloating ? ' pane-floating' : ''}`}
+      className={`terminal-pane-cell${isActivePane ? ' pane-focused' : ''}${isFloating ? ' pane-floating' : ''}${showHeader ? '' : ' pane-header-hidden'}`}
       data-pane-id={pane.id}
       onPointerDown={() => onFocusPane(pane.id)}
     >
-      <div
-        className="pane-toolbar"
-        onPointerDown={isFloating && onDragFloatStart ? (e) => onDragFloatStart(pane.id, e) : undefined}
-        onDoubleClick={() => onRenamePane(pane.id)}
-      >
+      {showHeader && (
+        <div
+          className="pane-toolbar"
+          onPointerDown={isFloating && onDragFloatStart ? (e) => onDragFloatStart(pane.id, e) : undefined}
+          onDoubleClick={() => onRenamePane(pane.id)}
+        >
         <div className="pane-caption">
           <i
             className={`status-dot status-${pane.activity.status}${hasExit ? ' exited' : ''}${pane.activity.unread ? ' unread' : ''}`}
@@ -267,14 +275,16 @@ export function TerminalPane({
           />
           <TerminalIcon size={13} />
           <span className="pane-shell">{label}</span>
-          {pane.title && pane.title !== label && (
-            <span className="pane-title-sep" title={pane.title}>
-              · {pane.title}
+          {cleanedTitle && (
+            <span className="pane-title-sep" title={cleanedTitle}>
+              · {cleanedTitle}
             </span>
           )}
-          <span className="path" title={path}>
-            {path}
-          </span>
+          {displayPath && (
+            <span className="path" title={fullPath}>
+              {displayPath}
+            </span>
+          )}
         </div>
         <div className="pane-tools">
           <button
@@ -351,6 +361,7 @@ export function TerminalPane({
           </button>
         </div>
       </div>
+      )}
 
       {findOpen && (
         <div className="find-bar" role="search" aria-label="Find in terminal">

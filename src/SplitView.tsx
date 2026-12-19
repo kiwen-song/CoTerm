@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Minimize2, Terminal } from 'lucide-react';
 import type { TerminalActivityEvent } from './activity';
+import type { PaneHeaderMode } from './appearance';
 import {
   collectPaneIds,
   collectTabPaneIds,
@@ -20,6 +21,7 @@ type Props = {
   panes: Record<string, PaneState>;
   desktop?: DesktopInfo;
   settings: TerminalSettings;
+  paneHeaderMode: PaneHeaderMode;
   anyModalOpen: boolean;
   onFocusPane: (tabId: string, paneId: string) => void;
   onDirectory: (paneId: string, cwd: string) => void;
@@ -63,6 +65,7 @@ export function SplitView({
   panes,
   desktop,
   settings,
+  paneHeaderMode,
   anyModalOpen,
   onFocusPane,
   onDirectory,
@@ -288,6 +291,7 @@ export function SplitView({
               canFloat={Boolean(floating) || tiledCount > 1}
               canMoveToTab={liveTabsCount > 1}
               showPaneCount={tiledCount > 1}
+              paneHeaderMode={paneHeaderMode}
               onFocusPane={(pid) => onFocusPane(tab.id, pid)}
               onDirectory={onDirectory}
               onTitle={onTitle}

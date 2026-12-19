@@ -3,7 +3,7 @@ import { Command, Eye, Menu, Plus, Terminal, X } from 'lucide-react';
 import { ActivityRows, useGroupedActivity } from './ActivityList';
 import { summarizeWorkspaceActivity, tabActivityIndicator } from './activity';
 import { collectTabPaneIds } from './layout';
-import { panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
+import { paneDisplayPath, panePath, tabLabel, type DesktopInfo, type PaneState, type TabState } from './model';
 import type { MenuPosition } from './TitleBar';
 
 type Props = {
@@ -165,7 +165,8 @@ export function Sidebar({
               const paneIds = collectTabPaneIds(tab);
               const activePane = panes[tab.activePaneId] ?? panes[paneIds[0]];
               const label = tabLabel(tab, panes, desktop);
-              const path = activePane ? panePath(activePane, desktop) : '';
+              const fullPath = activePane ? panePath(activePane, desktop) : '';
+              const displayPath = activePane ? paneDisplayPath(activePane, desktop) : '';
               const isClosing = closingTabs.has(tab.id);
               const isSelected = tab.id === active && !isClosing;
               const isExited = paneIds.some((pid) => Boolean(panes[pid]?.exited));
@@ -211,7 +212,7 @@ export function Sidebar({
                     aria-controls={`pane-${tab.id}`}
                     aria-selected={isSelected}
                     tabIndex={isSelected ? 0 : -1}
-                    title={`${label} ${path}`}
+                    title={fullPath ? `${label} — ${fullPath}` : label}
                     onClick={() => onSelect(tab.id)}
                     onDoubleClick={() => onRename(tab.id)}
                   >
@@ -230,7 +231,7 @@ export function Sidebar({
                     </span>
                     <span className="tab-text">
                       <span className="tab-name">{label}</span>
-                      {!tab.name && path && <span className="tab-path">{path}</span>}
+                      {!tab.name && displayPath && <span className="tab-path">{displayPath}</span>}
                     </span>
                   </button>
                   {tabStatus.status === 'working' && (

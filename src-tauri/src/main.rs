@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod fonts;
 mod processes;
 mod pty;
 mod shell;
@@ -7,7 +8,7 @@ mod window_fx;
 
 use pty::Terminals;
 use tauri::{webview::PageLoadEvent, Manager, WebviewWindowBuilder};
-use window_fx::WindowMaterial;
+use window_fx::{WindowMaterial, WindowThemeMode};
 
 fn main() {
     // Launchers can ignore Ctrl+C. Windows passes that flag to each shell we create.
@@ -28,7 +29,7 @@ fn main() {
                 window = window.additional_browser_args(&args);
             }
             let built = window.build()?;
-            window_fx::apply_material(&built, WindowMaterial::Acrylic);
+            window_fx::apply_material(&built, WindowMaterial::Acrylic, WindowThemeMode::Dark, None);
             Ok(())
         })
         .on_page_load(|view, payload| match payload.event() {
@@ -49,6 +50,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            fonts::list_system_fonts,
             shell::desktop_info,
             shell::list_directory,
             shell::open_external,

@@ -1,8 +1,32 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { AppWindow, Check, ChevronRight, Command, Info, Plus, Search, Settings, Terminal } from 'lucide-react';
 import type { CommandCategory, CommandDef } from './commands';
 import type { ShellProfile } from './model';
 import type { MenuPosition } from './TitleBar';
+
+const FLYOUT_GROUPS: Record<Exclude<CommandCategory, 'App'>, readonly (readonly string[])[]> = {
+  Tab: [
+    ['tab.rename', 'nav.goToTab'],
+    ['tab.next', 'tab.prev', 'tab.moveLeft', 'tab.moveRight'],
+    ['tab.close', 'tab.closeOthers', 'tab.closeRight'],
+  ],
+  Pane: [
+    ['pane.splitVertical', 'pane.splitHorizontal', 'pane.splitLeft', 'pane.splitTop', 'pane.duplicate'],
+    ['pane.maximize', 'pane.balance'],
+    ['pane.float', 'pane.newFloating', 'pane.rename', 'pane.moveToTab'],
+    ['pane.close', 'pane.closeOthers'],
+  ],
+  Edit: [
+    ['edit.copy', 'edit.paste', 'edit.selectAll'],
+    ['edit.find', 'nav.insertPath'],
+    ['edit.clear'],
+  ],
+  View: [
+    ['nav.goToAnything', 'nav.goToFolder', 'nav.goToFavorite'],
+    ['view.activity', 'view.sidebar'],
+    ['view.zoomIn', 'view.zoomOut', 'view.zoomReset'],
+  ],
+};
 
 type Props = {
   position: MenuPosition;
@@ -43,11 +67,15 @@ export function AppMenu({
 }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
   const branchRefs = useRef<Map<BranchKind, HTMLButtonElement>>(new Map());
   const flyoutTimer = useRef<number | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [flyout, setFlyout] = useState<{ kind: BranchKind; closing: boolean } | null>(null);
+  const [flyoutPos, setFlyoutPos] = useState<{ left: number; top: number; onRight: boolean } | null>(null);
   const main = position.kind === 'main';
+
+  const commandById = useMemo(() => new Map(commands.map((cmd) => [cmd.id, cmd])), [commands]);
 
   useEffect(() => {
     if (closing) return;
@@ -91,24 +119,30 @@ export function AppMenu({
     ));
   }
 
-  function categoryItems(category: CommandCategory) {
-    return commands
-      .filter((c) => c.category === category)
-      .map((cmd) => (
-        <button
-          role="menuitem"
-          key={cmd.id}
-          className="menu-row"
-          disabled={cmd.disabled}
-          onClick={() => {
-            onDismiss();
-            requestAnimationFrame(() => cmd.run());
-          }}
-        >
-          <span>{cmd.label}</span>
-          {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
-        </button>
-      ));
+  function categoryItems(category: Exclude<CommandCategory, 'App'>) {
+    const grouped = FLYOUT_GROUPS[category]
+      .map((ids) => ids.map((id) => commandById.get(id)).filter((c): c is CommandDef => Boolean(c)))
+      .filter((group) => group.length > 0);
+
+    return grouped.map((group, idx) => (
+      <div className="menu-group" key={idx}>
+        {group.map((cmd) => (
+          <button
+            role="menuitem"
+            key={cmd.id}
+            className="menu-row"
+            disabled={cmd.disabled}
+            onClick={() => {
+              onDismiss();
+              requestAnimationFrame(() => cmd.run());
+            }}
+          >
+            <span>{cmd.label}</span>
+            {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
+          </button>
+        ))}
+      </div>
+    ));
   }
 
   const groups: Item[][] = [
@@ -138,8 +172,26 @@ export function AppMenu({
   const left = Math.max(6, Math.min(position.left, window.innerWidth - width - 6));
   const activeBranchEl = flyout ? branchRefs.current.get(flyout.kind) : undefined;
   const branchBounds = activeBranchEl?.getBoundingClientRect();
-  const flyoutWidth = 248;
-  const flyoutOnRight = left + width + flyoutWidth + 10 < window.innerWidth;
+
+  useLayoutEffect(() => {
+    if (!main || !flyout || !branchBounds) {
+      setFlyoutPos(null);
+      return;
+    }
+    const el = flyoutRef.current;
+    const measuredWidth = el?.offsetWidth ?? 260;
+    const measuredHeight = el?.offsetHeight ?? 240;
+    const onRight = left + width + measuredWidth + 10 <= window.innerWidth;
+    const computedLeft = onRight
+      ? left + width + 4
+      : Math.max(6, left - measuredWidth - 4);
+    const computedTop = Math.max(8, Math.min(branchBounds.top - 5, window.innerHeight - measuredHeight - 8));
+    setFlyoutPos((prev) =>
+      prev && prev.left === computedLeft && prev.top === computedTop && prev.onRight === onRight
+        ? prev
+        : { left: computedLeft, top: computedTop, onRight },
+    );
+  }, [main, flyout?.kind, left, width, branchBounds?.top]);
 
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     if (closing) return;
@@ -249,7 +301,8 @@ export function AppMenu({
       </div>
       {main && flyout && branchBounds && (
         <div
-          className={`menu-surface flyout${flyoutOnRight ? ' side-right' : ' side-left'}`}
+          ref={flyoutRef}
+          className={`menu-surface flyout${(flyoutPos?.onRight ?? true) ? ' side-right' : ' side-left'}`}
           data-state={closing || flyout.closing ? 'closing' : 'open'}
           role="menu"
           aria-label={flyout.kind === 'shells' ? 'Open shell' : `${flyout.kind} commands`}
@@ -257,12 +310,16 @@ export function AppMenu({
             if (!closing) openFlyout(flyout.kind);
           }}
           style={{
-            width: flyout.kind === 'shells' ? 216 : flyoutWidth,
-            top: Math.min(branchBounds.top - 5, window.innerHeight - 240),
-            left: flyoutOnRight ? left + width + 4 : left - (flyout.kind === 'shells' ? 220 : flyoutWidth + 4),
+            top: flyoutPos?.top ?? Math.max(8, Math.min(branchBounds.top - 5, window.innerHeight - 240)),
+            left: flyoutPos?.left ?? left + width + 4,
+            maxHeight: 'calc(100dvh - 16px)',
           }}
         >
-          {flyout.kind === 'shells' ? shellItems() : categoryItems(flyout.kind)}
+          {flyout.kind === 'shells'
+            ? shellItems()
+            : flyout.kind !== 'App'
+              ? categoryItems(flyout.kind)
+              : null}
         </div>
       )}
     </div>
